@@ -83,7 +83,7 @@ local Ask = {
   WHO_TIMEOUT = 15,
   REMEMBER = 300,         -- a player asked is not asked again for this long
   LEAVE_AFTER = 4,        -- seconds in the host's group after the move, as LayerSwap's Auto leave
-  JOIN_TIMEOUT = 45,      -- no move seen by then: the player decides
+  JOIN_TIMEOUT = 15,      -- no move seen by then: the swap failed, the group is left
   CLASSES = { 1, 2, 3, 4, 5, 7, 8, 9, 11 },
   recent = {}, round = 0, movedAt = 0,
 }
@@ -250,13 +250,19 @@ function Ask.start()
   local zone = zoneMap()
   local zname = mapName(zone)
   if not zone or not zname then say("can't read your zone."); return end
+  local held = Ask.capLeft()
+  if held > 0 then
+    -- the zone's swaps are used up (LayerSwap's own count, which Stealth's swaps go into too)
+    say("no swaps left in this zone - the game allows " .. Ask.CAP .. ". Refresh in " .. Ask.clock(held) .. ".")
+    return
+  end
   local layer = Ask.layer(zone)
   if not layer then say("your layer isn't known yet - target or mouse over a nearby NPC, then try again."); return end
 
   local x, y = mapSpot(zone)
   local line = "inv layer <LS " .. zone .. " not " .. layer .. " r3"
     .. (x and string.format(" %.1f,%.1f", x * 100, y * 100) or "") .. ">"
-  local req = { zone = zone, layer = layer, line = line, queue = {}, asked = {}, heard = {}, hosts = 0,
+  local req = { zone = zone, layer = layer, line = line, queue = {}, asked = {}, askedFirst = {}, heard = {}, hosts = 0,
                 sent = 0, rounds = 0, phase = "search", why = why }
   Ask.req = req
   Ask.hush(req)
@@ -285,6 +291,24 @@ function Ask.start()
   end)
 end
 
+-- a name as a key: without the realm, lower case; and its first word alone (WoW Forever surnames)
+local function nameKeys(name)
+  if not plain(name) then return nil end
+  local bare = string.lower(string.match(name, "^([^%-]+)") or name)
+  return bare, string.match(bare, "^(%S+)")
+end
+
+function Ask.markAsked(req, name)
+  local whole, first = nameKeys(name)
+  if whole then req.asked[whole] = true end
+  if first then req.askedFirst[first] = true end
+end
+
+function Ask.wasAsked(req, name)
+  local whole, first = nameKeys(name)
+  return (whole and req.asked[whole]) or (first and req.askedFirst[first]) or false
+end
+
 function Ask.results()
   local req = Ask.req
   if not req or req.phase ~= "search" then return end
@@ -292,7 +316,7 @@ function Ask.results()
   if IsInGroup() or zoneMap() ~= req.zone then Ask.stop("stopped - your zone or group changed."); return end
   local ok, n = pcall(C_FriendList.GetNumWhoResults)
   if not ok or secret(n) or type(n) ~= "number" then Ask.stop("couldn't read the player search."); return end
-  local me = shortName(UnitName("player"))
+  local me = nameKeys(GetUnitName and GetUnitName("player", false) or UnitName("player"))
   local now = time()
   for name, at in pairs(Ask.recent) do
     if now - at >= Ask.REMEMBER then Ask.recent[name] = nil end
@@ -300,9 +324,9 @@ function Ask.results()
   for i = 1, math.min(n, 50) do
     local okI, info = pcall(C_FriendList.GetWhoInfo, i)
     local full = okI and type(info) == "table" and not secret(info) and info.fullName or nil
-    local short = shortName(full)
-    if short and short ~= me and not req.asked[short] and not Ask.recent[full] then
-      req.asked[short] = true
+    local whole = nameKeys(full)
+    if whole and whole ~= me and not Ask.wasAsked(req, full) and not Ask.recent[full] and not Ask.skipping(full) then
+      Ask.markAsked(req, full)
       req.queue[#req.queue + 1] = full
     end
   end
@@ -345,22 +369,16 @@ end
 -- "heard <asker>|<their layer>|<zone>|<mark>" from a LayerSwap user we asked; "h" means it will invite
 function Ask.heard(text, sender)
   local req = Ask.req
-  local from = shortName(sender)
-  if not req or not from or not req.asked[from] or req.heard[from] then return end
+  local from = nameKeys(sender)
+  if not req or not from or not Ask.wasAsked(req, sender) or req.heard[from] then return end
   local who, _, _, mark = string.match(text, "^heard ([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
-  if shortName(who) ~= shortName(UnitName("player")) then return end
+  local _, whoFirst = nameKeys(who)
+  local _, meFirst = nameKeys(UnitName("player"))
+  if not whoFirst or whoFirst ~= meFirst then return end
   req.heard[from] = true
   if mark == "h" then
     req.hosts = req.hosts + 1
     if req.hosts == 1 then say("a host heard you - an invite is on the way.") end
-  end
-end
-
-local function closeInvite()
-  if type(DeclineGroup) == "function" then pcall(DeclineGroup) end
-  if type(StaticPopup_Hide) == "function" then
-    pcall(StaticPopup_Hide, "PARTY_INVITE")
-    C_Timer.After(0, function() pcall(StaticPopup_Hide, "PARTY_INVITE") end)
   end
 end
 
@@ -371,138 +389,348 @@ local function isFriend(name)
   return ok and type(info) == "table"
 end
 
+-- ---------------------------------------------------------------------------------------
+-- The zone's swap limit, kept in LayerSwap's own count
+--
+-- The game moves a character about 10 times an hour in each zone. LayerSwap counts its own swaps in
+-- LayerSwapDB.limit and shows the count on its Swap button, its panel and its mini bar, and waits when a zone is
+-- used up. Stealth's swaps go into that same count, by the same rules, so LayerSwap's display stays right and
+-- both wait together. Record: { who, zones = { [zone map] = { start, moves = { times }, hold } }, others }.
+
+local CAP, CAP_FOR, CAP_UNSURE = 10, 3600, 15 * 60
+
+-- the character's name as LayerSwap files it (WoW Forever: with its surname)
+local function myLimitName()
+  local ok, first, surname = pcall(UnitName, "player")
+  if not ok or not plain(first) then return nil end
+  if not FOREVER then return nil end
+  if plain(surname) then
+    local c = Constants and Constants.CharacterNameSeparatorConsts
+    local sep = c and c.CHARACTERNAME_SURNAME_SEPARATOR
+    return first .. (plain(sep) and sep or " ") .. surname
+  end
+  return first
+end
+
+local function capRecord(make)
+  if type(LayerSwapDB) ~= "table" then return nil end
+  local me, zone = myLimitName(), zoneMap()
+  if not me or not zone then return nil end
+  local top = LayerSwapDB.limit
+  if not (type(top) == "table" and top.who == me and type(top.zones) == "table") then
+    if not make then return nil end
+    local others = type(top) == "table" and top.who == me and type(top.others) == "table" and top.others or nil
+    top = { who = me, zones = {}, others = others }
+    LayerSwapDB.limit = top
+  end
+  local key = tostring(zone)
+  local c = top.zones[key]
+  if type(c) ~= "table" or type(c.start) ~= "number" or type(c.moves) ~= "table" then
+    if not make then return nil end
+    c = { start = time(), moves = {} }
+    top.zones[key] = c
+  end
+  return c
+end
+
+local function capHour(c, now)
+  if now - c.start >= CAP_FOR then return now, 0 end
+  local n = 0
+  for _, at in ipairs(c.moves) do
+    if type(at) == "number" and at >= c.start then n = n + 1 end
+  end
+  return c.start, n
+end
+
+-- seconds until the game moves you again in this zone; 0 when it does now
+function Ask.capLeft()
+  if not FOREVER then return 0 end
+  local c, now = capRecord(), time()
+  if not c then return 0 end
+  if type(c.hold) == "number" and now < c.hold and not c.unsure then return c.hold - now end
+  local from, n = capHour(c, now)
+  if n >= CAP then return from + CAP_FOR - now end
+  return 0
+end
+
+-- the game moved you: one of the zone's swaps
+function Ask.capMoved()
+  local c, now = capRecord(true), time()
+  if not c then return end
+  local _, before = capHour(c, now)
+  if before == 0 then c.start = now end   -- the first move after an hour has closed opens the next
+  c.moves[#c.moves + 1] = now
+  while c.moves[1] and now - c.moves[1] > 2 * CAP_FOR do table.remove(c.moves, 1) end
+  if type(c.hold) == "number" then c.hold, c.unsure, c.full = nil, nil, nil end
+end
+
+-- the game refused to move you here: the zone's swaps are used up, whatever was counted
+function Ask.capRefused()
+  local c, now = capRecord(true), time()
+  if not c then return end
+  local last, tenth = c.moves[#c.moves], c.moves[#c.moves - CAP + 1]
+  local from, n = capHour(c, now)
+  if tenth and now - last < CAP_FOR and last - tenth < CAP_FOR then
+    c.start, c.hold = tenth, last + CAP_FOR
+  elseif n > 0 then
+    c.hold = from + CAP_FOR
+  else
+    c.start, c.hold = now, now + CAP_UNSURE
+  end
+  c.unsure, c.full, c.lastJoin, c.joinHeld, c.refused = nil, nil, nil, nil, now
+end
+
+local function clock(sec)
+  sec = math.max(0, math.ceil(sec))
+  return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+end
+Ask.CAP, Ask.clock = CAP, clock   -- for the code above this section
+
+-- ---------------------------------------------------------------------------------------
+-- Hosts whose swap didn't hold
+--
+-- The game can move you back to your old layer a few seconds after you leave the host's group. That host is
+-- skipped for SKIP_FOR seconds: not asked, so the next press doesn't waste a swap on it.
+
+Ask.SKIP_FOR, Ask.BACK_WATCH, Ask.BORDER = 600, 12, 3
+Ask.SAME_LEAVE = 6                  -- seconds in a group whose host shares your layer before leaving it
+Ask.skipped = {}
+
+function Ask.skipping(name)
+  local whole = nameKeys(name)
+  local untilAt = whole and Ask.skipped[whole]
+  if untilAt and time() < untilAt then return true end
+  if whole then Ask.skipped[whole] = nil end
+  return false
+end
+
+-- a layer transfer while watching for a move back, checked a moment later: a zone border's change of zone can
+-- come just before or just after its transfer, and that is no move back
+function Ask.movedBack(transferAt)
+  local w = Ask.backWatch
+  if not w or transferAt > w.untilAt then return false end
+  if math.abs(transferAt - (Ask.zoneAt or -100)) <= Ask.BORDER then return false end
+  Ask.backWatch = nil
+  local whole = nameKeys(w.host)
+  if whole then Ask.skipped[whole] = time() + Ask.SKIP_FOR end
+  say("the game moved you back to your old layer - " .. (w.host or "that host") .. " won't be used again for "
+    .. math.floor(Ask.SKIP_FOR / 60) .. " minutes. Press Swap layer to try another.")
+  return true
+end
+
+-- ---------------------------------------------------------------------------------------
+-- The invite and the host's group
+
+Ask.SAME_MAX, Ask.SAME_SAY = 5, 3   -- as LayerSwap: same-layer invites declined in one ask; the one that says "try another zone"
+
+-- an invite from a host we asked: noted, so joining its group is seen as the swap. Accepting it is yours; only an
+-- invite the game marks as from your own layer is declined, as LayerSwap declines it on its own swaps.
 function Ask.invite(name, otherShard)
   local req = Ask.req
-  local from = shortName(name)
-  if not req or not from or not req.asked[from] then return end
-  if not secret(otherShard) and otherShard == false and not isFriend(name) then
-    -- the game says this host is on your own layer: joining would change nothing
-    closeInvite()
-    say("a host on your own layer invited you - declined, still waiting for another.")
+  if not req or not plain(name) or req.phase == "search" then return end
+  if isFriend(name) then return end   -- a friend's invite stays the player's
+  -- WoW Forever names can carry a surname ("Afarcoe Boet"), and the game doesn't spell a name the same way
+  -- everywhere, so a host we asked is matched by its whole name or its first name
+  if not Ask.wasAsked(req, name) then return end
+  if not secret(otherShard) and otherShard == false then
+    -- joining would change nothing. The mark is trusted for SAME_MAX declines in one ask; after that the invite is left to you
+    req.same = (req.same or 0) + 1
+    if req.same <= Ask.SAME_MAX then
+      if type(DeclineGroup) == "function" then pcall(DeclineGroup) end
+      if type(StaticPopup_Hide) == "function" then
+        pcall(StaticPopup_Hide, "PARTY_INVITE")
+        C_Timer.After(0, function() pcall(StaticPopup_Hide, "PARTY_INVITE") end)
+      end
+      if req.same == Ask.SAME_SAY then
+        say(req.same .. " hosts in a row were on your layer - most players here seem to share it. Try another zone.")
+      elseif req.same < Ask.SAME_SAY then
+        say(name .. " is on your layer - invite declined, still waiting for another host.")
+      end
+      return
+    end
+    req.inviter, req.inviteAt = name, GetTime()
+    say("invite from " .. name .. " - the game says they're on your layer, so it may not move you.")
     return
   end
-  req.inviter, req.inviteAt = from, GetTime()
-  say("invite from " .. from .. " - accept it to swap.")
+  req.inviter, req.inviteAt = name, GetTime()
+  say("invite from " .. name .. " - accept it to swap.")
 end
 
 function Ask.join()
   local req = Ask.req
-  if not req then return end
+  if not req or not IsInGroup() then return end
   if not req.inviter or GetTime() - req.inviteAt > 65 then Ask.stop("you joined a group - swap request stopped."); return end
-  local j = { leader = req.inviter, layer = req.layer, at = GetTime() }
+  local j = { layer = req.layer, host = req.inviter, at = GetTime() }
   Ask.stop()
   Ask.joined = j
   refreshButtons()
-  C_Timer.After(Ask.JOIN_TIMEOUT, function()
-    if Ask.joined == j and not j.movedAt then
-      Ask.joined = nil
-      say("no layer change seen - if the swap didn't happen, leave the group yourself.")
-      refreshButtons()
-    end
-  end)
+  Ask.watch(j)
 end
 
-local function leaderShort()
+-- the host's party unit: the group's leader
+local function hostUnit()
   for i = 1, 4 do
     local unit = "party" .. i
-    if flag(UnitExists, unit) and flag(UnitIsGroupLeader, unit) then
-      local ok, name = pcall(UnitName, unit)
-      if ok then return shortName(name) end
+    if flag(UnitExists, unit) and flag(UnitIsGroupLeader, unit) then return unit end
+  end
+end
+
+-- true while the game shows the host on another layer (its party frame's "different shard")
+local function hostApart()
+  local unit = hostUnit()
+  if not unit or type(UnitPhaseReason) ~= "function" then return nil end
+  local ok, reason = pcall(UnitPhaseReason, unit)
+  if not ok or secret(reason) then return nil end
+  local sharding = Enum and Enum.PhaseReason and Enum.PhaseReason.Sharding
+  return sharding ~= nil and reason == sharding
+end
+
+local function leaveGroup()
+  if not IsInGroup() then return true end
+  local leave = (C_PartyInfo and C_PartyInfo.LeaveParty) or LeaveParty
+  return type(leave) == "function" and pcall(leave)
+end
+
+-- the swap ends without a move: leave the group and say why
+local function endUnmoved(j, line)
+  Ask.joined = nil
+  refreshButtons()
+  if leaveGroup() then say(line .. " Left the group.") else say(line .. " Leave the group yourself.") end
+end
+
+-- Once in the host's group, checked every second. The move itself is the game's layer transfer (or a creature
+-- from another layer); then the group is left, as LayerSwap's Auto leave does. Without one:
+--   the host stops showing on another shard although you weren't moved - the game pulled the host to you
+--   instead, which it does once your swaps in the zone are used up;
+--   the host still shows on another shard at JOIN_TIMEOUT - the game refused the move;
+-- both go into LayerSwap's count as a refusal, so LayerSwap and Stealth wait out the zone.
+function Ask.watch(j)
+  if Ask.joined ~= j or j.movedAt then return end
+  if not IsInGroup() then Ask.joined = nil; refreshButtons(); return end
+  local apart, now = hostApart(), GetTime()
+  if apart then j.wasApart, j.hereAt = true, nil end
+  if apart == false and j.wasApart then
+    j.hereAt = j.hereAt or now
+    if now - j.hereAt >= 3 then
+      Ask.capRefused()
+      return endUnmoved(j, "the game moved " .. (j.host or "the host") .. " to you instead of moving you - this zone's swaps are likely used up.")
     end
   end
+  -- a host whose party frame never showed it on another layer: you share its layer, nothing will move - out sooner
+  -- than JOIN_TIMEOUT
+  if not j.wasApart and apart == false and now - j.at >= Ask.SAME_LEAVE then
+    return endUnmoved(j, (j.host or "the host") .. " was on your layer, so nothing changed (it cost no swap). Press Swap layer to try again.")
+  end
+  if now - j.at >= Ask.JOIN_TIMEOUT then
+    if apart then
+      Ask.capRefused()
+      return endUnmoved(j, "the game didn't move you - this zone's swaps are likely used up.")
+    end
+    return endUnmoved(j, apart == false and "the host was on your layer, so nothing changed."
+      or "the swap didn't move you - try again.")
+  end
+  C_Timer.After(1, function() Ask.watch(j) end)
 end
 
 function Ask.moved()
   local j = Ask.joined
   if not j or j.movedAt then return end
   j.movedAt = GetTime()
+  Ask.capMoved()
   if type(LayerSwapDB) == "table" and LayerSwapDB.stayInGroup then   -- LayerSwap's Auto leave is off
     say("swapped. LayerSwap's Auto leave is off, so you're still in the group.")
     Ask.joined = nil
     refreshButtons()
     return
   end
+  say("swapped - leaving the host's group in " .. Ask.LEAVE_AFTER .. " seconds.")
   C_Timer.After(Ask.LEAVE_AFTER, function()
     if Ask.joined ~= j then return end
     Ask.joined = nil
     refreshButtons()
-    if not IsInGroup() then return end
-    if leaderShort() ~= j.leader then say("swapped - the group changed, so leave it yourself."); return end
-    local leave = (C_PartyInfo and C_PartyInfo.LeaveParty) or LeaveParty
-    if type(leave) ~= "function" or not pcall(leave) then say("swapped - couldn't leave the group, leave it yourself."); return end
-    say("swapped - left the host's group.")
+    if not leaveGroup() then say("couldn't leave the group - leave it yourself."); return end
+    Ask.backWatch = { host = j.host, untilAt = GetTime() + Ask.BACK_WATCH }
   end)
 end
 
--- the button: on LayerSwap's mini bar and under its panel, only while it's needed
+-- LayerSwap's own Swap button does it: while LayerSwap would refuse (dead, in combat) a press of its mini-bar
+-- logo or its swap key goes to Stealth, and its panel button - switched off by LayerSwap then - gets a Stealth
+-- button laid exactly over it. Nothing in LayerSwap is changed; out of those moments every press is LayerSwap's.
 
-local miniButton, panelButton
-
-local function buttonText()
-  if Ask.req then return Ask.req.phase == "wait" and "Stop waiting" or "Cancel swap" end
-  if Ask.joined then return "Swapping..." end
-  local why = Ask.blocked()
-  return why == "dead" and "Swap (dead)" or "Swap (combat)"
+local function otherAddonLoaded()
+  local f = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+  return type(f) == "function" and f("LayerSwapWhileDead") and true or false
 end
 
-local function wanted()
-  local db = getDB()
-  return db.swapButton ~= false and (Ask.req ~= nil or Ask.joined ~= nil or Ask.blocked() ~= nil)
+-- Stealth answers a press now: its own request or swap is under way, or LayerSwap won't ask
+function Ask.takes()
+  if Ask.req or Ask.joined then return true end
+  return Ask.blocked() ~= nil and not IsInGroup()
 end
 
-local function tooltip(self)
+-- in the host's group after Stealth's swap, a press leaves it, as LayerSwap's "Leave group"
+function Ask.press()
+  local j = Ask.joined
+  if j then
+    Ask.joined = nil
+    local leave = (C_PartyInfo and C_PartyInfo.LeaveParty) or LeaveParty
+    if IsInGroup() and type(leave) == "function" then pcall(leave) end
+    refreshButtons()
+    return
+  end
+  Ask.start()
+end
+
+function Ask.hookKey()
+  if Ask.keyHooked or type(LayerSwap_SwapKey) ~= "function" then return end
+  local original = LayerSwap_SwapKey
+  LayerSwap_SwapKey = function(...)
+    if Ask.takes() then Ask.press(); return end
+    return original(...)
+  end
+  Ask.keyHooked = true
+end
+
+local cover   -- the Stealth button over LayerSwap's panel Swap button
+
+local function coverText()
+  if Ask.req then return Ask.req.phase == "wait" and "Stop asking" or "Cancel swap" end
+  if Ask.joined then return "Leave group" end
+  local held = Ask.capLeft()
+  if held > 0 then return "Wait " .. Ask.clock(held) end   -- as LayerSwap's own button reads it
+  return "Swap layer"
+end
+
+local function coverTooltip(self)
   if not GameTooltip then return end
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-  GameTooltip:SetText("LayerSwap Stealth: " .. buttonText())
+  GameTooltip:SetText(coverText())
   if not Ask.req and not Ask.joined then
-    GameTooltip:AddLine("LayerSwap won't ask right now, so Stealth asks for you.", 1, 1, 1, true)
+    local why = Ask.blocked()
+    GameTooltip:AddLine("LayerSwap won't ask " .. (why == "dead" and "while you're dead" or "in combat")
+      .. ", so LayerSwap Stealth asks for you.", 1, 1, 1, true)
   end
   GameTooltip:Show()
 end
 
-local function attachButtons()
-  local mini = _G.LayerSwapMini
-  if not miniButton and mini then
-    local b = CreateFrame("Button", "LayerSwapStealthMiniSwap", mini, "UIPanelButtonTemplate")
-    b:SetSize(24, 24)
-    b:SetPoint("LEFT", mini, "RIGHT", 2, 0)
-    local icon = b:CreateTexture(nil, "ARTWORK")
-    icon:SetPoint("TOPLEFT", b, "TOPLEFT", 3, -3)
-    icon:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -3, 3)
-    icon:SetTexture("Interface\\Icons\\Ability_Stealth")
-    b.icon = icon
-    b:SetScript("OnClick", function() Ask.start() end)
-    b:SetScript("OnEnter", tooltip)
-    b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-    b:Hide()
-    miniButton = b
-  end
-  local panel = _G.LayerSwapPanel
-  if not panelButton and panel then
-    local b = CreateFrame("Button", "LayerSwapStealthPanelSwap", panel, "UIPanelButtonTemplate")
-    b:SetSize(130, 22)
-    b:SetPoint("TOPRIGHT", panel, "BOTTOMRIGHT", 0, -2)
-    b:SetScript("OnClick", function() Ask.start() end)
-    b:SetScript("OnEnter", tooltip)
-    b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-    b:Hide()
-    panelButton = b
-  end
-end
-
 refreshButtons = function()
   if not FOREVER then return end
-  attachButtons()
-  local show = wanted()
-  local text = buttonText()
-  if miniButton then
-    miniButton:SetShown(show)
-    if Ask.req then miniButton.icon:SetVertexColor(1, 0.5, 0.5) else miniButton.icon:SetVertexColor(1, 1, 1) end
-    if GameTooltip and GameTooltip:IsOwned(miniButton) then tooltip(miniButton) end
+  Ask.hookKey()
+  local under = _G.LayerSwapPanelSwapButton
+  if not cover and under then
+    local b = CreateFrame("Button", "LayerSwapStealthSwapButton", under:GetParent(), "UIPanelButtonTemplate")
+    b:SetAllPoints(under)
+    b:SetScript("OnClick", function() Ask.press() end)
+    b:SetScript("OnEnter", coverTooltip)
+    b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    b:Hide()
+    cover = b
   end
-  if panelButton then
-    panelButton:SetShown(show)
-    panelButton:SetText(text)
+  if cover then
+    cover:SetFrameLevel(under:GetFrameLevel() + 5)
+    cover:SetShown(Ask.takes())
+    cover:SetText(coverText())
+    if GameTooltip and GameTooltip:IsOwned(cover) then coverTooltip(cover) end
   end
 end
 
@@ -510,6 +738,7 @@ local askFrame = CreateFrame("Frame")
 if FOREVER then
   for _, ev in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
                         "WHO_LIST_UPDATE", "CHAT_MSG_ADDON", "PARTY_INVITE_REQUEST", "GROUP_JOINED", "GROUP_LEFT",
+                        "GROUP_ROSTER_UPDATE",
                         "ZONE_CHANGED_NEW_AREA", "SHARD_TRANSFER", "PLAYER_ENTERING_WORLD",
                         "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", "NAME_PLATE_UNIT_ADDED" }) do
     pcall(askFrame.RegisterEvent, askFrame, ev)
@@ -535,16 +764,25 @@ askFrame:SetScript("OnEvent", function(_, ev, a1, a2, a3, a4, _, a6)
   elseif ev == "CHAT_MSG_ADDON" then
     if not secret(a1) and a1 == Ask.PREFIX and not secret(a3) and a3 == "WHISPER" and plain(a2) then Ask.heard(a2, a4) end
   elseif ev == "PARTY_INVITE_REQUEST" then
-    Ask.invite(not secret(a1) and a1 or nil, a6)
-  elseif ev == "GROUP_JOINED" then
-    Ask.join()
+    local inviter = not secret(a1) and a1 or nil
+    Ask.invite(inviter, a6)
+  elseif ev == "GROUP_JOINED" or ev == "GROUP_ROSTER_UPDATE" then
+    -- the roster update catches a join the game sent no GROUP_JOINED for
+    if Ask.req and Ask.req.inviter and IsInGroup() then Ask.join() end
+    if ev == "GROUP_JOINED" and Ask.req and IsInGroup() then Ask.join() end
   elseif ev == "GROUP_LEFT" then
     Ask.joined = nil
   elseif ev == "SHARD_TRANSFER" then
+    if Ask.req and Ask.req.inviter and IsInGroup() then Ask.join() end   -- moved before the join was noticed
     Ask.shifted()
     if Ask.joined then Ask.moved() end
     if Ask.req then Ask.stop("stopped - your layer changed.") end
+    if Ask.backWatch then
+      local at = GetTime()
+      C_Timer.After(Ask.BORDER + 0.5, function() Ask.movedBack(at) end)
+    end
   elseif ev == "ZONE_CHANGED_NEW_AREA" or ev == "PLAYER_ENTERING_WORLD" then
+    if ev == "ZONE_CHANGED_NEW_AREA" then Ask.zoneAt = GetTime() end
     Ask.shifted()
     if Ask.req and ev == "ZONE_CHANGED_NEW_AREA" then Ask.stop("stopped - you changed zone.") end
   elseif ev == "PLAYER_TARGET_CHANGED" then
@@ -573,11 +811,6 @@ local function nextLoginText()
   if db.paused then return "At your next login LayerSwap turns Host on as usual." end
   if on then return "Host is on, so it stays on at your next login." end
   return "At your next login Stealth turns Host off again."
-end
-
-local function otherAddonLoaded()
-  local f = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
-  return type(f) == "function" and f("LayerSwapWhileDead") and true or false
 end
 
 local function buildOptions()
@@ -679,16 +912,29 @@ local function buildOptions()
     function() return getDB().allowCombat ~= false end,
     function(on) if on then getDB().allowCombat = nil else getDB().allowCombat = false end end)
 
-  check("Button", "Show the swap button",
-    "A Stealth button beside LayerSwap's mini bar and under its panel, shown only while LayerSwap won't swap. /lss swap does the same (put it in a macro for a key).",
-    function() return getDB().swapButton ~= false end,
-    function(on) if on then getDB().swapButton = nil else getDB().swapButton = false end end)
-  y = y - 12   -- that note runs to two lines
+
+  local how = o:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  how:SetPoint("TOPLEFT", o, "TOPLEFT", 20, y - 2)
+  how:SetPoint("RIGHT", o, "RIGHT", -16, 0)
+  how:SetJustifyH("LEFT")
+  how:SetText("Use LayerSwap's own Swap button as usual - the panel button, the mini bar logo or your swap key. /lss swap works too. "
+    .. "These swaps count toward the zone's swap limit LayerSwap shows, and a host whose swap didn't hold is skipped for 10 minutes.")
+  y = y - 48   -- three lines
 
   local warn = o:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   warn:SetPoint("TOPLEFT", o, "TOPLEFT", 20, y - 2)
   warn:SetPoint("RIGHT", o, "RIGHT", -16, 0)
   warn:SetJustifyH("LEFT")
+  local turnOffOther = CreateFrame("Button", "LayerSwapStealthOptionsOther", o, "UIPanelButtonTemplate")
+  turnOffOther:SetSize(240, 22)
+  turnOffOther:SetPoint("TOPLEFT", warn, "BOTTOMLEFT", -2, -6)
+  turnOffOther:SetText("Turn off LayerSwapWhileDead and reload")
+  turnOffOther:SetScript("OnClick", function()
+    local disable = (C_AddOns and C_AddOns.DisableAddOn) or DisableAddOn
+    if type(disable) ~= "function" then return end
+    pcall(disable, "LayerSwapWhileDead", UnitGUID("player"))
+    ReloadUI()
+  end)
 
   o.sync = function()
     for _, cb in ipairs(o.checks) do cb:SetChecked(cb.get()) end
@@ -697,9 +943,11 @@ local function buildOptions()
     local on = hostOn()
     toggle:SetText(on and "Turn Host off" or "Turn Host on")
     if on == nil then toggle:Disable() else toggle:Enable() end
-    warn:SetText(otherAddonLoaded()
-      and "|cffffff00LayerSwapWhileDead is also loaded.|r Turn it off in the AddOns list - Stealth does the same now, and two buttons would ask twice."
+    local other = otherAddonLoaded()
+    warn:SetText(other
+      and "|cffffff00LayerSwapWhileDead is also loaded.|r Stealth does the same through LayerSwap's own button now, so its extra button isn't needed."
       or "")
+    turnOffOther:SetShown(other)
   end
   o:SetScript("OnShow", o.sync)
 
@@ -757,7 +1005,7 @@ frame:SetScript("OnEvent", function(self, event, isLogin)
   self:UnregisterEvent("PLAYER_ENTERING_WORLD")
   if FOREVER and otherAddonLoaded() then
     C_Timer.After(3, function()
-      say("|cffffff00LayerSwapWhileDead is also loaded|r - Stealth swaps while dead or in combat now, so turn that addon off.")
+      say("|cffffff00LayerSwapWhileDead is also loaded|r - Stealth swaps while dead or in combat through LayerSwap's own button now. /lss options has a button to turn it off.")
     end)
   end
   local first = not db.loaded
@@ -792,7 +1040,7 @@ SlashCmdList["LAYERSWAPSTEALTH"] = function(msg)
     say("active again on this character.")
     status()
   elseif msg == "swap" then
-    Ask.start()
+    Ask.press()
   elseif msg == "options" or msg == "config" or msg == "settings" then
     openOptions()
   else

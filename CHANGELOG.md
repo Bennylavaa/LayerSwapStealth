@@ -1,9 +1,19 @@
 # LayerSwap Stealth
 
+## v1.1.1 (2026-12-02)
+
+- **Uses LayerSwap's own Swap button.** No separate Stealth button any more. While you're dead or in combat, just use LayerSwap's Swap button as usual: the panel button, the mini bar logo or your swap key. `/lss swap` works too. The rest of the time, LayerSwap's button works exactly as before.
+- **Hosts on your own layer** are handled as LayerSwap handles them: an invite the game marks as coming from your own layer is declined, since joining wouldn't move you. After 3 in a row Stealth says most players in the zone share your layer, and after 5 in one ask it leaves the next invite to you.
+- **Leaves a group that won't move you.** If the host turns out to be on your own layer, or the game doesn't move you within 15 seconds, Stealth leaves the group and tells you why.
+- **Counts toward the zone's swap limit.** The game allows about 10 swaps an hour in each zone. Stealth's swaps go into the same count LayerSwap shows on its Swap button, panel and mini bar, so the "swaps left" and "Wait" timers stay right, and Stealth waits too when a zone is used up. A swap the game refuses (no move, or the host pulled to you instead) is counted the way LayerSwap counts it.
+- **Skips hosts whose swap didn't hold.** If the game moves you back to your old layer right after a swap, that host isn't asked again for 10 minutes.
+- **Leaves the host's group reliably.** Leaving after the move now works with WoW Forever surnames too.
+- The "hide the swap button" setting is gone, since there's no separate button to hide.
+- If LayerSwapWhileDead is also installed, Stealth's settings page has a button that turns it off and reloads.
+
 ## v1.1.0 (2026-11-30)
 
 - **Swap while dead or in combat (WoW Forever).** LayerSwap won't ask for a swap while you're dead, a ghost, in combat or for 6 seconds after it, so Stealth now asks for you. A Stealth button appears beside LayerSwap's mini bar and under its panel only while LayerSwap can't swap; `/lss swap` does the same and can go in a macro. Stealth reads your layer, finds players in your zone and sends them LayerSwap's usual request, so hosts answer it as normal. Accept the invite and Stealth leaves the host's group once you've moved, unless LayerSwap's Auto leave is off. An invite the game marks as coming from your own layer is declined, as LayerSwap does.
-- **No LayerSwap patch needed any more.** "Swap while dead" and "Swap in combat" now work without changing LayerSwap, and keep working after LayerSwap updates. Both are on to start. `tools\patch-layerswap.ps1` is no longer used.
 - **Settings page reorganised.** Options → AddOns → LayerSwap Stealth now has a Host section and a Swapping section, plus a switch to hide the swap button.
 - If LayerSwapWhileDead is also installed, Stealth tells you to turn it off so you don't get two buttons asking twice.
 
