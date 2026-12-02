@@ -1,5 +1,12 @@
 # LayerSwap Stealth
 
+## v1.1.0 (2026-11-30)
+
+- **Swap while dead or in combat (WoW Forever).** LayerSwap won't ask for a swap while you're dead, a ghost, in combat or for 6 seconds after it, so Stealth now asks for you. A Stealth button appears beside LayerSwap's mini bar and under its panel only while LayerSwap can't swap; `/lss swap` does the same and can go in a macro. Stealth reads your layer, finds players in your zone and sends them LayerSwap's usual request, so hosts answer it as normal. Accept the invite and Stealth leaves the host's group once you've moved, unless LayerSwap's Auto leave is off. An invite the game marks as coming from your own layer is declined, as LayerSwap does.
+- **No LayerSwap patch needed any more.** "Swap while dead" and "Swap in combat" now work without changing LayerSwap, and keep working after LayerSwap updates. Both are on to start. `tools\patch-layerswap.ps1` is no longer used.
+- **Settings page reorganised.** Options → AddOns → LayerSwap Stealth now has a Host section and a Swapping section, plus a switch to hide the swap button.
+- If LayerSwapWhileDead is also installed, Stealth tells you to turn it off so you don't get two buttons asking twice.
+
 ## v1.0.7 (2026-11-29)
 
 - **Host stays off after a swap.** LayerSwap 1.14.62 turns Host on for 4 minutes after a swap if it was off. Stealth now turns it straight back off. There's a new setting, "Keep Host off after a swap" (on to start), to allow it again. No LayerSwap patch needed.
