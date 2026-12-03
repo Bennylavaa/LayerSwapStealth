@@ -1,5 +1,15 @@
 # LayerSwap Stealth
 
+## v1.1.2 (2026-12-03)
+
+Updated for LayerSwap 1.14.69.
+
+- **Finds more players.** The game ignores the class filter on a player search, so each new search now names the class in the search text, as LayerSwap does. Every press finds a different set of players.
+- **Shorter wait after a refused swap.** If the game refuses a swap and fewer than 10 swaps are counted in the zone, Stealth now waits 15 minutes instead of up to an hour, and LayerSwap shows it as a short wait, not a used-up zone. This matches how LayerSwap now counts it.
+- **One free retry.** When a host stays on its layer and the game just doesn't move you, that isn't always the swap limit: the game also does it when it pulls you back to your guild's layer, or when a move is slow. With fewer than 10 swaps counted, the first time this happens in a zone Stealth skips that host for 10 minutes and holds nothing, so your next press tries another host. A second time within 15 minutes starts the short wait. If the game pulls the host over to you instead, the wait starts at once, since that's a clear sign of the limit.
+- **Clearer messages.** A short wait now says "the game didn't move you here" with its time left, instead of calling the zone used up, and the Swap button's tooltip during a wait explains which one it is.
+- Leaves the host's group 6 seconds after the move, matching LayerSwap's Auto leave.
+
 ## v1.1.1 (2026-12-02)
 
 - **Uses LayerSwap's own Swap button.** No separate Stealth button any more. While you're dead or in combat, just use LayerSwap's Swap button as usual: the panel button, the mini bar logo or your swap key. `/lss swap` works too. The rest of the time, LayerSwap's button works exactly as before.
