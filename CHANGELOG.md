@@ -1,5 +1,12 @@
 # LayerSwap Stealth
 
+## v1.1.4 (2026-12-05)
+
+Updated for LayerSwap 1.14.72.
+
+- **Swapping while dead or in combat works again.** LayerSwap 1.14.72 stopped other addons' messages going out under its name, which stopped every Stealth request. A small new folder, **LayerSwap Stealth Loader** (`!LayerSwapStealthLoader`), loads before LayerSwap so Stealth can still send them. Keep both folders installed and enabled. If a request is blocked anyway, Stealth says why instead of "the game held back every request".
+- **Heads-up when you're dead.** A host on LayerSwap 1.14.72 or newer won't invite you again for 24 hours after you join it dead or as a ghost. Stealth tells you this the first time you ask while dead. Swaps in combat aren't affected.
+
 ## v1.1.3 (2026-12-04)
 
 Updated for LayerSwap 1.14.71.

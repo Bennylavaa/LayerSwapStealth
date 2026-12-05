@@ -88,6 +88,17 @@ local Ask = {
   recent = {}, round = 0, movedAt = 0,
 }
 
+-- LayerSwap 1.14.72 wraps C_ChatInfo.SendAddonMessage so that only LayerSwap's own messages go out under its prefix
+-- (anything else gets 9 back). The !LayerSwapStealthLoader folder loads before LayerSwap and keeps the client's own
+-- function as LayerSwapStealth_Send, so the asks go out through that. Without the loader the wrapped one is all
+-- there is.
+do
+  local kept = rawget(_G, "LayerSwapStealth_Send")
+  Ask.sendFn = type(kept) == "function" and kept or (C_ChatInfo and C_ChatInfo.SendAddonMessage)
+  Ask.hasLoader = type(kept) == "function"
+  Ask.BLOCKED = 9   -- LayerSwap's answer to a message it didn't send
+end
+
 local function secret(v) return type(issecretvalue) == "function" and issecretvalue(v) == true end
 local function plain(v) return not secret(v) and type(v) == "string" and v ~= "" end
 local function shortName(name) if plain(name) then return (string.match(name, "^([^%-]+)")) end end
@@ -300,6 +311,11 @@ function Ask.start()
   end
   Ask.whoAt = now
   say("asking for a swap (" .. (why == "dead" and "dead" or "in combat") .. ") - searching " .. zname .. "...")
+  if why == "dead" and not Ask.toldDeadRest then
+    -- LayerSwap 1.14.72 hosts rest a guest that joins dead or as a ghost: no invite from that host for 24 hours
+    Ask.toldDeadRest = true
+    say("note: a host on LayerSwap 1.14.72 or newer won't invite you again for 24 hours after you join it dead.")
+  end
   refreshButtons()
   C_Timer.After(Ask.WHO_TIMEOUT, function()
     if Ask.req == req and req.phase == "search" then Ask.stop("the player search timed out - try again.") end
@@ -359,8 +375,9 @@ function Ask.send(req)
   local n = 0
   while #req.queue > 0 and n < Ask.BURST do
     local name = req.queue[1]
-    local ok, res = pcall(C_ChatInfo.SendAddonMessage, Ask.PREFIX, req.line, "WHISPER", name)
+    local ok, res = pcall(Ask.sendFn, Ask.PREFIX, req.line, "WHISPER", name)
     if ok and not secret(res) and res == 3 then break end   -- held back by the client: try the rest next second
+    if ok and not secret(res) and res == Ask.BLOCKED then req.blocked = true; req.queue = {}; break end
     table.remove(req.queue, 1)
     n = n + 1
     if ok and (res == nil or res == 0 or res == true) then
@@ -372,7 +389,16 @@ function Ask.send(req)
     C_Timer.After(1, function() Ask.send(req) end)
     return
   end
-  if req.sent == 0 then Ask.stop("the game held back every request - try again in a moment."); return end
+  if req.sent == 0 then
+    if req.blocked then
+      Ask.stop("LayerSwap blocked the request - since 1.14.72 it lets only its own messages out. "
+        .. (Ask.hasLoader and "The LayerSwap Stealth Loader loaded too late to help - another addon may load LayerSwap early."
+            or "Install or enable the LayerSwap Stealth Loader (the !LayerSwapStealthLoader folder) and /reload."))
+    else
+      Ask.stop("the game held back every request - try again in a moment.")
+    end
+    return
+  end
   req.phase = "wait"
   say("asked " .. req.sent .. (req.sent == 1 and " player" or " players") .. " - accept a host's invite when it comes.")
   refreshButtons()
