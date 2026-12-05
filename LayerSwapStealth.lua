@@ -252,13 +252,8 @@ function Ask.start()
   if not zone or not zname then say("can't read your zone."); return end
   local held = Ask.capLeft()
   if held > 0 then
-    -- the zone's swaps are used up (LayerSwap's own count, which Stealth's swaps go into too), or a short wait after
-    -- an unsure refusal, worded as LayerSwap words it
-    if Ask.capMaybe() then
-      say("the game didn't move you here. Try again in " .. Ask.clock(held) .. ", or try another zone.")
-    else
-      say("no swaps left in this zone - the game allows " .. Ask.CAP .. ". Refresh in " .. Ask.clock(held) .. ".")
-    end
+    -- the zone's swaps are used up (LayerSwap's own count, which Stealth's swaps go into too)
+    say("no swaps left in this zone - the game allows " .. Ask.CAP .. ". Refresh in " .. Ask.clock(held) .. ".")
     return
   end
   local layer = Ask.layer(zone)
@@ -417,7 +412,7 @@ end
 -- used up. Stealth's swaps go into that same count, by the same rules, so LayerSwap's display stays right and
 -- both wait together. Record: { who, zones = { [zone map] = { start, moves = { times }, hold } }, others }.
 
-local CAP, CAP_FOR, CAP_UNSURE = 10, 3600, 15 * 60
+local CAP, CAP_FOR = 10, 3600
 
 -- the character's name as LayerSwap files it (WoW Forever: with its surname)
 local function myLimitName()
@@ -467,7 +462,8 @@ function Ask.capLeft()
   if not FOREVER then return 0 end
   local c, now = capRecord(), time()
   if not c then return 0 end
-  if type(c.hold) == "number" and now < c.hold and not c.unsure then return c.hold - now end
+  -- LayerSwap 1.14.70: a hold an unsure refusal saved (c.maybe, from 1.14.69 or Stealth 1.1.2) holds nothing
+  if type(c.hold) == "number" and now < c.hold and not c.unsure and not c.maybe then return c.hold - now end
   local from, n = capHour(c, now)
   if n >= CAP then return from + CAP_FOR - now end
   return 0
@@ -482,39 +478,22 @@ function Ask.capMoved()
   c.moves[#c.moves + 1] = now
   while c.moves[1] and now - c.moves[1] > 2 * CAP_FOR do table.remove(c.moves, 1) end
   if type(c.hold) == "number" then c.hold, c.unsure, c.full, c.maybe = nil, nil, nil, nil end
-  Ask.strikes[tostring(zoneMap())] = nil
 end
 
--- CAP moves known within the hour: a refusal now is the zone used up, for sure
-local function capSure(c, now)
-  local last, tenth = c.moves[#c.moves], c.moves[#c.moves - CAP + 1]
-  return tenth ~= nil and now - last < CAP_FOR and last - tenth < CAP_FOR, last, tenth
-end
-
--- the game refused to move you here. With CAP moves known in the hour the zone is used up; with fewer it may not be
--- the limit at all, so it holds CAP_UNSURE and is shown as a short wait (c.maybe), as LayerSwap 1.14.69 does.
--- Returns true when it was only maybe the limit.
+-- the game refused to move you here, as LayerSwap 1.14.70 counts it: with CAP moves known in the hour the zone is used
+-- up for an hour from the last of them; with fewer it may not be the limit at all (the game also pulls a player back
+-- to its guild's layer, or a move is slow), so nothing is held. Returns true when the zone is held.
 function Ask.capRefused()
   local c, now = capRecord(true), time()
-  if not c then return true end
-  local sure, last, tenth = capSure(c, now)
-  local _, n = capHour(c, now)
-  if sure then
-    c.start, c.hold, c.maybe = tenth, last + CAP_FOR, nil
-  elseif n > 0 then
-    c.hold, c.maybe = now + CAP_UNSURE, true
+  if not c then return false end
+  local last, tenth = c.moves[#c.moves], c.moves[#c.moves - CAP + 1]
+  if tenth and now - last < CAP_FOR and last - tenth < CAP_FOR then
+    c.start, c.hold = tenth, last + CAP_FOR
   else
-    c.start, c.hold, c.maybe = now, now + CAP_UNSURE, true
+    c.hold = nil
   end
-  c.unsure, c.full, c.lastJoin, c.joinHeld, c.refused = nil, nil, nil, nil, now
-  Ask.strikes[tostring(zoneMap())] = nil
-  return c.maybe == true
-end
-
--- true while the zone's wait is a short one after an unsure refusal (LayerSwap: "The game did not move you here")
-function Ask.capMaybe()
-  local c = capRecord()
-  return c ~= nil and c.maybe == true and type(c.hold) == "number" and time() < c.hold
+  c.maybe, c.unsure, c.full, c.lastJoin, c.joinHeld, c.refused = nil, nil, nil, nil, nil, now
+  return c.hold ~= nil
 end
 
 local function clock(sec)
@@ -523,29 +502,21 @@ local function clock(sec)
 end
 Ask.CAP, Ask.clock = CAP, clock   -- for the code above this section
 
--- A host that stays on another layer and the game never moves you is a weak sign of the limit: the game also does it
--- when it pulls a player back to its guild's layer, or when a move is slow. With fewer than CAP moves known, the first
--- such refusal in a zone only skips that host (Ask.SKIP_FOR) and the next press tries another; a second one in the
--- zone within CAP_UNSURE holds the zone, as LayerSwap holds it. A host pulled over to you is a strong sign: it always
--- holds (Ask.watch). Each try in a used-up zone can drag a host off its layer, so one free retry is all there is.
-Ask.strikes = {}   -- [zone map] = time() of the last weak refusal there
-
--- returns the line to say
-function Ask.weakRefusal(host)
-  local c, now, zone = capRecord(true), time(), tostring(zoneMap())
+-- the game didn't move you with this host: it's skipped for SKIP_FOR, and the refusal is counted as LayerSwap counts it.
+-- Returns the line to say.
+function Ask.refusal(host, pulled)
   local whole = nameKeys(host)
-  if whole then Ask.skipped[whole] = now + Ask.SKIP_FOR end
-  if not c then return "the game didn't move you - " .. (host or "that host") .. " is skipped. Press Swap layer to try another." end
-  local struck = Ask.strikes[zone]
-  if not capSure(c, now) and not (struck and now - struck < CAP_UNSURE) then
-    Ask.strikes[zone] = now
-    return "the game didn't move you with " .. (host or "that host") .. " - it can do that for reasons other than"
-      .. " the swap limit, so that host is skipped and nothing is held. Press Swap layer to try another."
-  end
+  if whole then Ask.skipped[whole] = time() + Ask.SKIP_FOR end
+  local who = host or "the host"
   if Ask.capRefused() then
-    return "the game didn't move you here twice in a row. Try again in " .. clock(Ask.capLeft()) .. ", or try another zone."
+    return "the game didn't move you - this zone is used up. Try again in " .. clock(Ask.capLeft()) .. ", or try another zone."
   end
-  return "the game didn't move you - this zone is used up. Try again in " .. clock(Ask.capLeft()) .. "."
+  if pulled then
+    return "the game moved " .. who .. " to you instead of moving you. With fewer than " .. CAP .. " swaps counted that"
+      .. " may not be the swap limit, so nothing is held - press Swap layer to try another host, or try another zone."
+  end
+  return "the game didn't move you with " .. who .. " - that host is skipped and nothing is held. Press Swap layer to"
+    .. " try another."
 end
 
 -- ---------------------------------------------------------------------------------------
@@ -664,9 +635,9 @@ end
 -- from another layer); then the group is left, as LayerSwap's Auto leave does. Without one:
 --   the host stops showing on another shard although you weren't moved - the game pulled the host to you
 --   instead, which it does once your swaps in the zone are used up;
---   the host still shows on another shard at JOIN_TIMEOUT - the game refused the move, or something else held it
---   (Ask.weakRefusal: the first such one in a zone only skips the host).
--- A refusal that holds goes into LayerSwap's count, so LayerSwap and Stealth wait out the zone together.
+--   the host still shows on another shard at JOIN_TIMEOUT - the game refused the move, or something else held it.
+-- Either way the host is skipped and the refusal goes into LayerSwap's count (Ask.refusal), so LayerSwap and Stealth
+-- wait out a used-up zone together.
 function Ask.watch(j)
   if Ask.joined ~= j or j.movedAt then return end
   if not IsInGroup() then Ask.joined = nil; refreshButtons(); return end
@@ -674,12 +645,7 @@ function Ask.watch(j)
   if apart then j.wasApart, j.hereAt = true, nil end
   if apart == false and j.wasApart then
     j.hereAt = j.hereAt or now
-    if now - j.hereAt >= 3 then
-      local maybe = Ask.capRefused()
-      return endUnmoved(j, "the game moved " .. (j.host or "the host") .. " to you instead of moving you - "
-        .. (maybe and "you've likely reached the swap limit here" or "this zone is used up")
-        .. ". Try again in " .. clock(Ask.capLeft()) .. (maybe and ", or try another zone." or "."))
-    end
+    if now - j.hereAt >= 3 then return endUnmoved(j, Ask.refusal(j.host, true)) end
   end
   -- a host whose party frame never showed it on another layer: you share its layer, nothing will move - out sooner
   -- than JOIN_TIMEOUT
@@ -687,7 +653,7 @@ function Ask.watch(j)
     return endUnmoved(j, (j.host or "the host") .. " was on your layer, so nothing changed (it cost no swap). Press Swap layer to try again.")
   end
   if now - j.at >= Ask.JOIN_TIMEOUT then
-    if apart then return endUnmoved(j, Ask.weakRefusal(j.host)) end
+    if apart then return endUnmoved(j, Ask.refusal(j.host)) end
     return endUnmoved(j, apart == false and "the host was on your layer, so nothing changed."
       or "the swap didn't move you - try again.")
   end
@@ -769,13 +735,8 @@ local function coverTooltip(self)
   GameTooltip:SetText(coverText())
   if not Ask.req and not Ask.joined then
     if Ask.capLeft() > 0 then
-      if Ask.capMaybe() then
-        GameTooltip:AddLine("The game didn't move you here. With fewer than " .. Ask.CAP .. " swaps counted that may"
-          .. " not be the swap limit, so this is a short wait. Another zone may work now.", 1, 1, 1, true)
-      else
-        GameTooltip:AddLine("No swaps left in this zone - the game allows " .. Ask.CAP .. " an hour. Another zone may"
-          .. " work now.", 1, 1, 1, true)
-      end
+      GameTooltip:AddLine("No swaps left in this zone - the game allows " .. Ask.CAP .. " an hour. Another zone may"
+        .. " work now.", 1, 1, 1, true)
     else
       local why = Ask.blocked()
       GameTooltip:AddLine("LayerSwap won't ask " .. (why == "dead" and "while you're dead" or "in combat")

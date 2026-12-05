@@ -1,5 +1,12 @@
 # LayerSwap Stealth
 
+## v1.1.3 (2026-12-04)
+
+Updated for LayerSwap 1.14.71.
+
+- **No wait after a refused swap.** If the game doesn't move you and fewer than 10 swaps are counted in the zone, Stealth no longer holds the zone. That host is skipped for 10 minutes and you can press Swap layer again straight away, as LayerSwap now does. This replaces v1.1.2's 15-minute short wait and one free retry, and any short wait already saved is ignored.
+- With 10 swaps counted, a refusal still means the zone is used up for an hour from the last swap.
+
 ## v1.1.2 (2026-12-03)
 
 Updated for LayerSwap 1.14.69.
