@@ -1,0 +1,20 @@
+package-as: LayerSwapStealth
+
+# The Loader is its own add-on: it must sit beside LayerSwapStealth in AddOns, not inside it,
+# so the zip gets two top-level folders.
+move-folders:
+  "LayerSwapStealth/!LayerSwapStealthLoader": "!LayerSwapStealthLoader"
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+# repo files that don't belong in the add-on zip (dotfiles like .github are skipped already)
+ignore:
+  - README.md
+  - LICENSE
+
+# Marks LayerSwap as a required dependency on CurseForge, so the CurseForge app installs it too.
+# Uncomment once you've checked LayerSwap's slug (the last part of its CurseForge URL):
+# required-dependencies:
+#   - layerswap

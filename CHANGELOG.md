@@ -1,5 +1,10 @@
 # LayerSwap Stealth
 
+## v1.1.6 (2026-12-07)
+
+- **The Loader is in the download now.** v1.1.4 and v1.1.5 needed the **LayerSwap Stealth Loader** (`!LayerSwapStealthLoader`) to swap while dead or in combat, but it was missing from their download, so every request said "LayerSwap blocked the request". It now comes with LayerSwap Stealth and installs next to it as its own folder. Update, check that the Loader is enabled in the AddOns list, and `/reload`.
+- The blocked message now says to update LayerSwap Stealth to get the Loader.
+
 ## v1.1.5 (2026-12-07)
 
 Updated for LayerSwap 1.14.77.

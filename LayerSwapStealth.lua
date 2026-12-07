@@ -393,7 +393,8 @@ function Ask.send(req)
     if req.blocked then
       Ask.stop("LayerSwap blocked the request - since 1.14.72 it lets only its own messages out. "
         .. (Ask.hasLoader and "The LayerSwap Stealth Loader loaded too late to help - another addon may load LayerSwap early."
-            or "Install or enable the LayerSwap Stealth Loader (the !LayerSwapStealthLoader folder) and /reload."))
+            or "It needs the LayerSwap Stealth Loader (the !LayerSwapStealthLoader folder), which comes with LayerSwap Stealth"
+               .. " 1.1.6 and newer: update LayerSwap Stealth, check the Loader is enabled in the AddOns list, and /reload."))
     else
       Ask.stop("the game held back every request - try again in a moment.")
     end
