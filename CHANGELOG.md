@@ -1,5 +1,12 @@
 # LayerSwap Stealth
 
+## v1.1.5 (2026-12-07)
+
+Updated for LayerSwap 1.14.77.
+
+- **More invites from your own layer turned away.** In a crowded zone, a swap while dead or in combat now turns away up to 10 invites from hosts on your own layer in one request, where it was 5, as LayerSwap now does. The invite left for you to accept is more often one that moves you.
+- **Why the game moved you back.** If the game puts you back on your old layer when you leave the host's group, Stealth now says why, as LayerSwap's new box does: your preferred language and region (Options - Languages and Social) aren't the ones most players around you use. Turning off Auto leave in LayerSwap's options keeps you in the host's group, and on the new layer. That host is still skipped for 10 minutes.
+
 ## v1.1.4 (2026-12-05)
 
 Updated for LayerSwap 1.14.72.

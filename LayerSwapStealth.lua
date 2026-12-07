@@ -572,15 +572,19 @@ function Ask.movedBack(transferAt)
   Ask.backWatch = nil
   local whole = nameKeys(w.host)
   if whole then Ask.skipped[whole] = time() + Ask.SKIP_FOR end
-  say("the game moved you back to your old layer - " .. (w.host or "that host") .. " won't be used again for "
-    .. math.floor(Ask.SKIP_FOR / 60) .. " minutes. Press Swap layer to try another.")
+  -- the reason as LayerSwap 1.14.74 gives it in its box after a move back: the game keeps a player outside a group on
+  -- layers that match its Preferred Play language and region
+  say("the game moved you back to your old layer when you left the host's group - it does that when your preferred"
+    .. " language and region (Options - Languages and Social) aren't the ones most players around you use. Turning off"
+    .. " Auto leave in LayerSwap's options keeps you in the host's group, and on the new layer. "
+    .. (w.host or "That host") .. " won't be used again for " .. math.floor(Ask.SKIP_FOR / 60) .. " minutes.")
   return true
 end
 
 -- ---------------------------------------------------------------------------------------
 -- The invite and the host's group
 
-Ask.SAME_MAX, Ask.SAME_SAY = 5, 3   -- as LayerSwap: same-layer invites declined in one ask; the one that says "try another zone"
+Ask.SAME_MAX, Ask.SAME_SAY = 10, 3   -- as LayerSwap (10 from 1.14.73): same-layer invites declined in one ask; the one that says "try another zone"
 
 -- an invite from a host we asked: noted, so joining its group is seen as the swap. Accepting it is yours; only an
 -- invite the game marks as from your own layer is declined, as LayerSwap declines it on its own swaps.
