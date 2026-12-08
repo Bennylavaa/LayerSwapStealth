@@ -1,7 +1,10 @@
 # LayerSwap Stealth
 
-## v1.1.6 (2026-12-07)
+## v1.1.6 (2026-12-08)
 
+Updated for LayerSwap 1.14.80.
+
+- **LayerSwap's Swap button works after a Stealth swap.** LayerSwap 1.14.79 won't swap while another addon has changed its saved data, and Stealth used to add its swaps to LayerSwap's own swap count, which could leave LayerSwap's Swap button doing nothing until a `/reload`. Stealth now keeps its swaps in its own count and only reads LayerSwap's. It still waits when the two together use up a zone, but LayerSwap's button and mini bar no longer include Stealth's swaps in their "swaps left".
 - **The Loader is in the download now.** v1.1.4 and v1.1.5 needed the **LayerSwap Stealth Loader** (`!LayerSwapStealthLoader`) to swap while dead or in combat, but it was missing from their download, so every request said "LayerSwap blocked the request". It now comes with LayerSwap Stealth and installs next to it as its own folder. Update, check that the Loader is enabled in the AddOns list, and `/reload`.
 - The blocked message now says to update LayerSwap Stealth to get the Loader.
 

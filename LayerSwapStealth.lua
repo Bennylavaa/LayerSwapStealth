@@ -263,7 +263,7 @@ function Ask.start()
   if not zone or not zname then say("can't read your zone."); return end
   local held = Ask.capLeft()
   if held > 0 then
-    -- the zone's swaps are used up (LayerSwap's own count, which Stealth's swaps go into too)
+    -- the zone's swaps are used up (LayerSwap's count and Stealth's together)
     say("no swaps left in this zone - the game allows " .. Ask.CAP .. ". Refresh in " .. Ask.clock(held) .. ".")
     return
   end
@@ -432,12 +432,12 @@ local function isFriend(name)
 end
 
 -- ---------------------------------------------------------------------------------------
--- The zone's swap limit, kept in LayerSwap's own count
+-- The zone's swap limit
 --
 -- The game moves a character about 10 times an hour in each zone. LayerSwap counts its own swaps in
--- LayerSwapDB.limit and shows the count on its Swap button, its panel and its mini bar, and waits when a zone is
--- used up. Stealth's swaps go into that same count, by the same rules, so LayerSwap's display stays right and
--- both wait together. Record: { who, zones = { [zone map] = { start, moves = { times }, hold } }, others }.
+-- LayerSwapDB.limit. Stealth only reads that: from LayerSwap 1.14.79 a swap is refused while any other addon has
+-- written into LayerSwap's saved data, so Stealth keeps its own swaps in LayerSwapStealthDB.limit
+-- ({ zones = { [zone map] = { moves = { times }, hold } } }, per character) and counts both together.
 
 local CAP, CAP_FOR = 10, 3600
 
@@ -454,72 +454,86 @@ local function myLimitName()
   return first
 end
 
-local function capRecord(make)
+-- LayerSwap's record for this zone, read only; nil when it has none for this character
+local function lsRecord()
   if type(LayerSwapDB) ~= "table" then return nil end
   local me, zone = myLimitName(), zoneMap()
-  if not me or not zone then return nil end
   local top = LayerSwapDB.limit
-  if not (type(top) == "table" and top.who == me and type(top.zones) == "table") then
+  if not me or not zone or type(top) ~= "table" or top.who ~= me or type(top.zones) ~= "table" then return nil end
+  local c = top.zones[tostring(zone)]
+  return type(c) == "table" and c or nil
+end
+
+-- Stealth's own record for this zone
+local function ownRecord(make)
+  local zone = zoneMap()
+  if not zone then return nil end
+  local db = getDB()
+  if type(db.limit) ~= "table" or type(db.limit.zones) ~= "table" then
     if not make then return nil end
-    local others = type(top) == "table" and top.who == me and type(top.others) == "table" and top.others or nil
-    top = { who = me, zones = {}, others = others }
-    LayerSwapDB.limit = top
+    db.limit = { zones = {} }
   end
   local key = tostring(zone)
-  local c = top.zones[key]
-  if type(c) ~= "table" or type(c.start) ~= "number" or type(c.moves) ~= "table" then
+  local c = db.limit.zones[key]
+  if type(c) ~= "table" or type(c.moves) ~= "table" then
     if not make then return nil end
-    c = { start = time(), moves = {} }
-    top.zones[key] = c
+    c = { moves = {} }
+    db.limit.zones[key] = c
   end
   return c
 end
 
-local function capHour(c, now)
-  if now - c.start >= CAP_FOR then return now, 0 end
-  local n = 0
-  for _, at in ipairs(c.moves) do
-    if type(at) == "number" and at >= c.start then n = n + 1 end
+-- every known move in this zone, LayerSwap's and Stealth's, oldest first
+local function allMoves(now)
+  local list = {}
+  for _, c in ipairs({ lsRecord() or false, ownRecord() or false }) do
+    if c and type(c.moves) == "table" then
+      for _, at in ipairs(c.moves) do
+        if type(at) == "number" and now - at <= 2 * CAP_FOR then list[#list + 1] = at end
+      end
+    end
   end
-  return c.start, n
+  table.sort(list)
+  return list
 end
 
 -- seconds until the game moves you again in this zone; 0 when it does now
 function Ask.capLeft()
   if not FOREVER then return 0 end
-  local c, now = capRecord(), time()
-  if not c then return 0 end
+  local now = time()
+  local ls, own = lsRecord(), ownRecord()
   -- LayerSwap 1.14.70: a hold an unsure refusal saved (c.maybe, from 1.14.69 or Stealth 1.1.2) holds nothing
-  if type(c.hold) == "number" and now < c.hold and not c.unsure and not c.maybe then return c.hold - now end
-  local from, n = capHour(c, now)
-  if n >= CAP then return from + CAP_FOR - now end
+  if ls and type(ls.hold) == "number" and now < ls.hold and not ls.unsure and not ls.maybe then return ls.hold - now end
+  if own and type(own.hold) == "number" and now < own.hold then return own.hold - now end
+  -- CAP moves within an hour: the zone is used up until the oldest of them is an hour old
+  local moves = allMoves(now)
+  local tenth = moves[#moves - CAP + 1]
+  if tenth and now - tenth < CAP_FOR then return tenth + CAP_FOR - now end
   return 0
 end
 
 -- the game moved you: one of the zone's swaps
 function Ask.capMoved()
-  local c, now = capRecord(true), time()
+  local c, now = ownRecord(true), time()
   if not c then return end
-  local _, before = capHour(c, now)
-  if before == 0 then c.start = now end   -- the first move after an hour has closed opens the next
   c.moves[#c.moves + 1] = now
   while c.moves[1] and now - c.moves[1] > 2 * CAP_FOR do table.remove(c.moves, 1) end
-  if type(c.hold) == "number" then c.hold, c.unsure, c.full, c.maybe = nil, nil, nil, nil end
+  c.hold = nil
 end
 
 -- the game refused to move you here, as LayerSwap 1.14.70 counts it: with CAP moves known in the hour the zone is used
 -- up for an hour from the last of them; with fewer it may not be the limit at all (the game also pulls a player back
 -- to its guild's layer, or a move is slow), so nothing is held. Returns true when the zone is held.
 function Ask.capRefused()
-  local c, now = capRecord(true), time()
+  local c, now = ownRecord(true), time()
   if not c then return false end
-  local last, tenth = c.moves[#c.moves], c.moves[#c.moves - CAP + 1]
+  local moves = allMoves(now)
+  local last, tenth = moves[#moves], moves[#moves - CAP + 1]
   if tenth and now - last < CAP_FOR and last - tenth < CAP_FOR then
-    c.start, c.hold = tenth, last + CAP_FOR
+    c.hold = last + CAP_FOR
   else
     c.hold = nil
   end
-  c.maybe, c.unsure, c.full, c.lastJoin, c.joinHeld, c.refused = nil, nil, nil, nil, nil, now
   return c.hold ~= nil
 end
 
@@ -667,8 +681,7 @@ end
 --   the host stops showing on another shard although you weren't moved - the game pulled the host to you
 --   instead, which it does once your swaps in the zone are used up;
 --   the host still shows on another shard at JOIN_TIMEOUT - the game refused the move, or something else held it.
--- Either way the host is skipped and the refusal goes into LayerSwap's count (Ask.refusal), so LayerSwap and Stealth
--- wait out a used-up zone together.
+-- Either way the host is skipped and the refusal is counted (Ask.refusal), so Stealth waits out a used-up zone.
 function Ask.watch(j)
   if Ask.joined ~= j or j.movedAt then return end
   if not IsInGroup() then Ask.joined = nil; refreshButtons(); return end
