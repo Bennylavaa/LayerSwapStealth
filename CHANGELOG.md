@@ -1,5 +1,9 @@
 # LayerSwap Stealth
 
+## v1.1.8 (2026-12-08)
+
+- **The Loader installs as its own add-on, for real this time.** v1.1.7 still put the **LayerSwap Stealth Loader** inside the LayerSwapStealth folder, where the game can't load it. It now sits next to LayerSwapStealth in AddOns. After updating, **restart the game** (a `/reload` doesn't find new add-ons), check that "LayerSwap Stealth Loader" is enabled in the AddOns list, and swapping while dead or in combat works again.
+
 ## v1.1.7 (2026-12-08)
 
 - **The Loader really is in the download now.** In v1.1.6 the **LayerSwap Stealth Loader** (`!LayerSwapStealthLoader`) ended up inside the LayerSwapStealth folder, where the game doesn't load it, so swapping while dead or in combat still said "LayerSwap blocked the request". It now installs as its own folder next to LayerSwapStealth. Update, check that the Loader is enabled in the AddOns list, and `/reload`. You can delete any `LayerSwapStealth\LayerSwapStealth` folder an older version left behind.
