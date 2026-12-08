@@ -1,5 +1,10 @@
 package-as: LayerSwapStealth
 
+# The Loader is its own add-on: it must sit beside LayerSwapStealth in AddOns, not inside it,
+# so the zip gets two top-level folders.
+move-folders:
+  "LayerSwapStealth/!LayerSwapStealthLoader": "!LayerSwapStealthLoader"
+
 manual-changelog:
   filename: CHANGELOG.md
   markup-type: markdown

@@ -49,7 +49,13 @@ Interface\AddOns\LayerSwapStealth\
 └── Media\
     ├── icon.png
     └── logo.tga
+
+Interface\AddOns\!LayerSwapStealthLoader\
+├── !LayerSwapStealthLoader.toc
+└── Loader.lua
 ```
+
+The `!LayerSwapStealthLoader` folder is needed to swap while dead or in combat on WoW Forever. The release zip has both folders; extract both into AddOns.
 
 ## When you log in
 
