@@ -1,5 +1,11 @@
 # LayerSwap Stealth
 
+## v1.1.9 (2026-12-10)
+
+Updated for LayerSwap 1.14.81.
+
+- **Your greeting after a swap.** If you've written a greeting in LayerSwap's new "Greeting after a swap" option, Stealth now says it once in the host's group when a swap while dead or in combat works, as LayerSwap does after its own swaps. Leave LayerSwap's field empty and nothing is said.
+
 ## v1.1.8 (2026-12-08)
 
 - **The Loader installs as its own add-on, for real this time.** v1.1.7 still put the **LayerSwap Stealth Loader** inside the LayerSwapStealth folder, where the game can't load it. It now sits next to LayerSwapStealth in AddOns. After updating, **restart the game** (a `/reload` doesn't find new add-ons), check that "LayerSwap Stealth Loader" is enabled in the AddOns list, and swapping while dead or in combat works again.

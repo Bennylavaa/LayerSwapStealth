@@ -704,11 +704,23 @@ function Ask.watch(j)
   C_Timer.After(1, function() Ask.watch(j) end)
 end
 
+-- LayerSwap 1.14.81's "Greeting after a swap": the text saved on its options page, said once in the host's group
+-- when the swap worked, as LayerSwap says it after its own. Only read: LayerSwap checks the text when it's saved.
+function Ask.greet()
+  local text = type(LayerSwapDB) == "table" and LayerSwapDB.greeting
+  if type(text) ~= "string" then return end
+  text = strtrim(text)
+  if text == "" or not IsInGroup() then return end
+  local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  if type(send) == "function" then pcall(send, text, "PARTY") end
+end
+
 function Ask.moved()
   local j = Ask.joined
   if not j or j.movedAt then return end
   j.movedAt = GetTime()
   Ask.capMoved()
+  Ask.greet()
   if type(LayerSwapDB) == "table" and LayerSwapDB.stayInGroup then   -- LayerSwap's Auto leave is off
     say("swapped. LayerSwap's Auto leave is off, so you're still in the group.")
     Ask.joined = nil
