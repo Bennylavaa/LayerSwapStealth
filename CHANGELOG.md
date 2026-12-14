@@ -1,5 +1,13 @@
 # LayerSwap Stealth
 
+## v1.2.0 (2026-12-14)
+
+- **New logo.** LayerSwap Stealth has its own icon now: three stacked layers inside two circling swap arrows, with the top layer drawn as a dashed ghost and a moon in the corner. It replaces the old one, which was based on LayerSwap's logo.
+- **Rewritten internals.** The settings page, zone lookup, layer reading, player search and swap counting were rewritten from scratch. They work as before.
+- **Settings page.** It has a new layout with section dividers. Your settings are kept.
+- **Searches every class.** Paladins and shamans are no longer skipped for one faction, since both factions have them on WoW Forever, so swaps while dead or in combat reach more hosts.
+- Stealth's own swap count starts fresh with this update. LayerSwap's count is still read, so a used-up zone is still respected.
+
 ## v1.1.9 (2026-12-10)
 
 Updated for LayerSwap 1.14.81.

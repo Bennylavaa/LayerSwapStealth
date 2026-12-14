@@ -37,7 +37,7 @@ local function runLS(arg, loud)
 end
 
 local options   -- the settings panel, once built
-local function syncOptions() if options and options:IsShown() then options.sync() end end
+local function syncOptions() if options and options:IsShown() then options.refresh() end end
 
 local function turnOff()
   local db = getDB()
@@ -84,7 +84,7 @@ local Ask = {
   REMEMBER = 300,         -- a player asked is not asked again for this long
   LEAVE_AFTER = 6,        -- seconds in the host's group after the move, as LayerSwap's Auto leave (6 s from 1.14.69)
   JOIN_TIMEOUT = 15,      -- no move seen by then: the swap failed, the group is left
-  CLASSES = { "WARRIOR", "PALADIN", "SHAMAN", "HUNTER", "ROGUE", "PRIEST", "MAGE", "WARLOCK", "DRUID" },
+  CLASSES = { "DRUID", "HUNTER", "MAGE", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR" },   -- both factions have all nine on WoW Forever
   recent = {}, round = 0, movedAt = 0,
 }
 
@@ -108,29 +108,36 @@ local function flag(fn, ...)
   return ok and not secret(v) and v == true
 end
 
--- the zone-level map the player is in (LayerSwap names zones by this map id)
-local function zoneMap()
-  if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetMapInfo) then return nil end
-  local ok, id = pcall(C_Map.GetBestMapForUnit, "player")
-  if not ok or secret(id) or type(id) ~= "number" or id <= 0 then return nil end
-  local zoneType = (Enum and Enum.UIMapType and Enum.UIMapType.Zone) or 3
-  local map = id
-  for _ = 1, 6 do
-    local okI, info = pcall(C_Map.GetMapInfo, map)
-    if not okI or type(info) ~= "table" or secret(info.mapType) or type(info.mapType) ~= "number" then break end
-    if info.mapType == zoneType then return map end
-    local up = info.parentMapID
-    if info.mapType < zoneType or secret(up) or type(up) ~= "number" or up <= 0 then break end
-    map = up
-  end
-  return id
+-- Maps. Requests and layers are keyed by the zone-level map, so a sub-zone, cave or building is walked up to the zone
+-- that holds it (a few levels at most).
+local MAP_ZONE = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+
+local function mapInfo(id)
+  if secret(id) or type(id) ~= "number" or id <= 0 or not (C_Map and C_Map.GetMapInfo) then return nil end
+  local ok, info = pcall(C_Map.GetMapInfo, id)
+  if ok and type(info) == "table" then return info end
 end
 
-local function mapName(map)
-  if not (map and C_Map and C_Map.GetMapInfo) then return nil end
-  local ok, info = pcall(C_Map.GetMapInfo, map)
-  local name = ok and type(info) == "table" and info.name or nil
-  return plain(name) and name or nil
+local function zoneMap()
+  if not (C_Map and C_Map.GetBestMapForUnit) then return nil end
+  local okHere, here = pcall(C_Map.GetBestMapForUnit, "player")
+  local info = okHere and mapInfo(here)
+  if not info then return nil end
+  local id = here
+  for _ = 1, 5 do
+    local kind = info.mapType
+    if secret(kind) or type(kind) ~= "number" or kind < MAP_ZONE then break end   -- unreadable, or above zone level
+    if kind == MAP_ZONE then return id end
+    id = info.parentMapID
+    info = mapInfo(id)
+    if not info then break end
+  end
+  return here
+end
+
+local function mapName(id)
+  local info = mapInfo(id)
+  return info and plain(info.name) and info.name or nil
 end
 
 local function mapSpot(map)
@@ -162,10 +169,11 @@ function Ask.read(unit)
   if GetTime() < (Ask.staleUntil or 0) then return end
   local okG, guid = pcall(UnitGUID, unit)
   if not okG or not plain(guid) then return end
-  local kind, _, server, _, zoneUID = strsplit("-", guid)
-  if (kind ~= "Creature" and kind ~= "Vehicle") or not server or not zoneUID then return end
+  -- <kind>-0-<server>-<instance>-<zoneUID>-<npc>-<spawn>; only NPCs (and vehicles) say where they stand
+  local kind, server, zoneUID = string.match(guid, "^(%a+)%-%d+%-(%d+)%-%d+%-(%d+)%-")
+  if kind ~= "Creature" and kind ~= "Vehicle" then return end
   if flag(UnitPlayerControlled, unit) then return end   -- pets and totems carry where they were made
-  local id = server .. "-" .. zoneUID
+  local id = string.format("%s-%s", server, zoneUID)
   Ask.seen = { id = id, zone = zoneMap(), at = time() }
   local j = Ask.joined
   -- only the server part names the layer (LayerSwap: the second part differs between players on one layer)
@@ -238,6 +246,18 @@ function Ask.stop(line)
   if refreshButtons then refreshButtons() end
 end
 
+-- one /who search term: the client's own localized tag (or the English one) and the quoted value
+function Ask.whoTerm(tag, fallback, value)
+  return string.format('%s"%s"', plain(tag) and tag or fallback, value)
+end
+
+-- the class for this press: none on the first, then each in turn
+function Ask.nextClass()
+  local class = Ask.CLASSES[Ask.round]   -- round 0 has no class
+  Ask.round = Ask.round < #Ask.CLASSES and Ask.round + 1 or 0
+  return class
+end
+
 function Ask.start()
   if Ask.req then Ask.stop("swap request cancelled."); return end
   if not FOREVER then say("swapping while dead or in combat is for WoW Forever only."); return end
@@ -279,31 +299,20 @@ function Ask.start()
   Ask.hush(req)
   if C_FriendList.SetWhoToUi then pcall(C_FriendList.SetWhoToUi, true) end
 
-  -- the zone's map, then a class at a time on later clicks, so each search can find other players. The game ignores
-  -- the class filter (LayerSwap 1.14.69 measured it), so the class goes into the search text, as LayerSwap does
-  -- (c-"Warrior"); the other faction's class is skipped
-  local okF, side = pcall(UnitFactionGroup, "player")
-  local skip = okF and (side == "Horde" and "PALADIN" or side == "Alliance" and "SHAMAN") or nil
-  local class
-  for _ = 1, #Ask.CLASSES + 1 do
-    class = Ask.round > 0 and Ask.CLASSES[Ask.round] or nil
-    Ask.round = (Ask.round + 1) % (#Ask.CLASSES + 1)
-    if class ~= skip then break end
-  end
-  local tag = plain(WHO_TAG_ZONE) and WHO_TAG_ZONE or "z-"
-  local text = tag .. '"' .. zname .. '"'
+  -- the first press searches the whole zone, each later one a single class too, so every search turns up other
+  -- players. The game ignores the class filter, so the class is written into the search text instead.
+  local text = Ask.whoTerm(WHO_TAG_ZONE, "z-", zname)
+  local class = Ask.nextClass()
   if class then
-    local names = LOCALIZED_CLASS_NAMES_MALE
-    local cname = type(names) == "table" and names[class] or nil
-    if not plain(cname) then cname = class:sub(1, 1) .. class:sub(2):lower() end
-    local ctag = plain(WHO_TAG_CLASS) and WHO_TAG_CLASS or "c-"
-    text = text .. " " .. ctag .. '"' .. cname .. '"'
+    local shown = type(LOCALIZED_CLASS_NAMES_MALE) == "table" and LOCALIZED_CLASS_NAMES_MALE[class]
+    if not plain(shown) then shown = class:sub(1, 1) .. class:sub(2):lower() end
+    text = text .. " " .. Ask.whoTerm(WHO_TAG_CLASS, "c-", shown)
   end
-  local origin = (Enum and Enum.SocialWhoOrigin and Enum.SocialWhoOrigin.Social) or 1
+  local social = Enum and Enum.SocialWhoOrigin and Enum.SocialWhoOrigin.Social or 1
   local filters = { classIDs = {}, raceIDs = {}, uiMapIDs = { zone } }
   Ask.ownWho = true
-  local ok, err = pcall(C_FriendList.SendWho, text, origin, filters)
-  if not ok then ok, err = pcall(C_FriendList.SendWho, text, origin) end
+  local ok, err = pcall(C_FriendList.SendWho, text, social, filters)
+  if not ok then ok, err = pcall(C_FriendList.SendWho, text, social) end
   Ask.ownWho = false
   if not ok then
     Ask.stop("the player search failed: " .. tostring(err))
@@ -434,65 +443,67 @@ end
 -- ---------------------------------------------------------------------------------------
 -- The zone's swap limit
 --
--- The game moves a character about 10 times an hour in each zone. LayerSwap counts its own swaps in
--- LayerSwapDB.limit. Stealth only reads that: from LayerSwap 1.14.79 a swap is refused while any other addon has
--- written into LayerSwap's saved data, so Stealth keeps its own swaps in LayerSwapStealthDB.limit
--- ({ zones = { [zone map] = { moves = { times }, hold } } }, per character) and counts both together.
+-- The game moves a character about LIMIT times an hour in each zone. Stealth keeps a log of its own swaps per zone in
+-- LayerSwapStealthDB.swaps[zone] = { at = { times }, holdUntil = time }, and reads LayerSwap's count alongside it
+-- without changing it (LayerSwap 1.14.79 refuses to swap once another addon has written into its saved data).
 
-local CAP, CAP_FOR = 10, 3600
+local LIMIT, HOUR = 10, 3600
 
--- the character's name as LayerSwap files it (WoW Forever: with its surname)
-local function myLimitName()
-  local ok, first, surname = pcall(UnitName, "player")
-  if not ok or not plain(first) then return nil end
+-- the name LayerSwap files its count under on WoW Forever: first name and surname, joined by the game's separator
+local function countName()
   if not FOREVER then return nil end
-  if plain(surname) then
-    local c = Constants and Constants.CharacterNameSeparatorConsts
-    local sep = c and c.CHARACTERNAME_SURNAME_SEPARATOR
-    return first .. (plain(sep) and sep or " ") .. surname
-  end
-  return first
+  local ok, first, surname = pcall(UnitName, "player")
+  if not (ok and plain(first)) then return nil end
+  if not plain(surname) then return first end
+  local names = Constants and Constants.CharacterNameSeparatorConsts
+  local joiner = names and names.CHARACTERNAME_SURNAME_SEPARATOR
+  return first .. (plain(joiner) and joiner or " ") .. surname
 end
 
--- LayerSwap's record for this zone, read only; nil when it has none for this character
-local function lsRecord()
-  if type(LayerSwapDB) ~= "table" then return nil end
-  local me, zone = myLimitName(), zoneMap()
-  local top = LayerSwapDB.limit
-  if not me or not zone or type(top) ~= "table" or top.who ~= me or type(top.zones) ~= "table" then return nil end
-  local c = top.zones[tostring(zone)]
-  return type(c) == "table" and c or nil
+local function zoneKey()
+  local z = zoneMap()
+  return z and tostring(z) or nil
 end
 
--- Stealth's own record for this zone
-local function ownRecord(make)
-  local zone = zoneMap()
-  if not zone then return nil end
+-- LayerSwap's swaps in this zone (read only) and the time it holds the zone until, if it does
+local function theirSwaps(key, now)
+  local saved = type(LayerSwapDB) == "table" and LayerSwapDB.limit
+  if type(saved) ~= "table" or saved.who ~= countName() or type(saved.zones) ~= "table" then return {}, nil end
+  local z = saved.zones[key]
+  if type(z) ~= "table" then return {}, nil end
+  -- a hold LayerSwap marked unsure or maybe holds nothing (LayerSwap 1.14.70)
+  local held = type(z.hold) == "number" and z.hold > now and not z.unsure and not z.maybe and z.hold or nil
+  return type(z.moves) == "table" and z.moves or {}, held
+end
+
+-- Stealth's own log for this zone; made when create is set
+local function ourSwaps(key, create)
   local db = getDB()
-  if type(db.limit) ~= "table" or type(db.limit.zones) ~= "table" then
-    if not make then return nil end
-    db.limit = { zones = {} }
+  db.limit = nil   -- the 1.1.6-1.1.9 layout; its swaps are at most two hours old and simply dropped
+  if type(db.swaps) ~= "table" then
+    if not create then return nil end
+    db.swaps = {}
   end
-  local key = tostring(zone)
-  local c = db.limit.zones[key]
-  if type(c) ~= "table" or type(c.moves) ~= "table" then
-    if not make then return nil end
-    c = { moves = {} }
-    db.limit.zones[key] = c
+  local z = db.swaps[key]
+  if type(z) ~= "table" or type(z.at) ~= "table" then
+    if not create then return nil end
+    z = { at = {} }
+    db.swaps[key] = z
   end
-  return c
+  return z
 end
 
--- every known move in this zone, LayerSwap's and Stealth's, oldest first
-local function allMoves(now)
+-- both counts' swaps of the last two hours, oldest first
+local function recentSwaps(key, now)
   local list = {}
-  for _, c in ipairs({ lsRecord() or false, ownRecord() or false }) do
-    if c and type(c.moves) == "table" then
-      for _, at in ipairs(c.moves) do
-        if type(at) == "number" and now - at <= 2 * CAP_FOR then list[#list + 1] = at end
-      end
+  local function take(times)
+    for _, t in ipairs(times) do
+      if type(t) == "number" and now - t <= 2 * HOUR then table.insert(list, t) end
     end
   end
+  take((theirSwaps(key, now)))
+  local ours = ourSwaps(key)
+  if ours then take(ours.at) end
   table.sort(list)
   return list
 end
@@ -500,48 +511,49 @@ end
 -- seconds until the game moves you again in this zone; 0 when it does now
 function Ask.capLeft()
   if not FOREVER then return 0 end
-  local now = time()
-  local ls, own = lsRecord(), ownRecord()
-  -- LayerSwap 1.14.70: a hold an unsure refusal saved (c.maybe, from 1.14.69 or Stealth 1.1.2) holds nothing
-  if ls and type(ls.hold) == "number" and now < ls.hold and not ls.unsure and not ls.maybe then return ls.hold - now end
-  if own and type(own.hold) == "number" and now < own.hold then return own.hold - now end
-  -- CAP moves within an hour: the zone is used up until the oldest of them is an hour old
-  local moves = allMoves(now)
-  local tenth = moves[#moves - CAP + 1]
-  if tenth and now - tenth < CAP_FOR then return tenth + CAP_FOR - now end
-  return 0
+  local key, now = zoneKey(), time()
+  if not key then return 0 end
+  local _, theirHold = theirSwaps(key, now)
+  local ours = ourSwaps(key)
+  local untilAt = math.max(theirHold or 0, ours and type(ours.holdUntil) == "number" and ours.holdUntil or 0)
+  -- LIMIT swaps inside an hour use the zone up until the earliest of them is an hour old
+  local list = recentSwaps(key, now)
+  local earliest = list[#list - LIMIT + 1]
+  if earliest then untilAt = math.max(untilAt, earliest + HOUR) end
+  return math.max(0, untilAt - now)
 end
 
--- the game moved you: one of the zone's swaps
+-- the game moved you: one more of the zone's swaps
 function Ask.capMoved()
-  local c, now = ownRecord(true), time()
-  if not c then return end
-  c.moves[#c.moves + 1] = now
-  while c.moves[1] and now - c.moves[1] > 2 * CAP_FOR do table.remove(c.moves, 1) end
-  c.hold = nil
+  local key = zoneKey()
+  if not key then return end
+  local ours, now = ourSwaps(key, true), time()
+  table.insert(ours.at, now)
+  for i = #ours.at, 1, -1 do
+    if now - ours.at[i] > 2 * HOUR then table.remove(ours.at, i) end
+  end
+  ours.holdUntil = nil
 end
 
--- the game refused to move you here, as LayerSwap 1.14.70 counts it: with CAP moves known in the hour the zone is used
--- up for an hour from the last of them; with fewer it may not be the limit at all (the game also pulls a player back
--- to its guild's layer, or a move is slow), so nothing is held. Returns true when the zone is held.
+-- the game refused to move you here. With LIMIT swaps known inside the hour the zone is used up for an hour from the
+-- last of them; with fewer it may not be the limit at all (the game also pulls a player back to its guild's layer, or
+-- a move is slow), so nothing is held. Returns true when the zone is held.
 function Ask.capRefused()
-  local c, now = ownRecord(true), time()
-  if not c then return false end
-  local moves = allMoves(now)
-  local last, tenth = moves[#moves], moves[#moves - CAP + 1]
-  if tenth and now - last < CAP_FOR and last - tenth < CAP_FOR then
-    c.hold = last + CAP_FOR
-  else
-    c.hold = nil
-  end
-  return c.hold ~= nil
+  local key = zoneKey()
+  if not key then return false end
+  local ours, now = ourSwaps(key, true), time()
+  local list = recentSwaps(key, now)
+  local last, earliest = list[#list], list[#list - LIMIT + 1]
+  local full = earliest ~= nil and now - last < HOUR and last - earliest < HOUR
+  ours.holdUntil = full and last + HOUR or nil
+  return full
 end
 
 local function clock(sec)
   sec = math.max(0, math.ceil(sec))
   return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
 end
-Ask.CAP, Ask.clock = CAP, clock   -- for the code above this section
+Ask.CAP, Ask.clock = LIMIT, clock   -- for the code above this section
 
 -- the game didn't move you with this host: it's skipped for SKIP_FOR, and the refusal is counted as LayerSwap counts it.
 -- Returns the line to say.
@@ -553,7 +565,7 @@ function Ask.refusal(host, pulled)
     return "the game didn't move you - this zone is used up. Try again in " .. clock(Ask.capLeft()) .. ", or try another zone."
   end
   if pulled then
-    return "the game moved " .. who .. " to you instead of moving you. With fewer than " .. CAP .. " swaps counted that"
+    return "the game moved " .. who .. " to you instead of moving you. With fewer than " .. LIMIT .. " swaps counted that"
       .. " may not be the swap limit, so nothing is held - press Swap layer to try another host, or try another zone."
   end
   return "the game didn't move you with " .. who .. " - that host is skipped and nothing is held. Press Swap layer to"
@@ -902,154 +914,155 @@ local function nextLoginText()
   return "At your next login Stealth turns Host off again."
 end
 
+-- The page is laid out top to bottom with a running cursor: every block is placed at it, then moves it down by its
+-- own height, so wrapped notes never overlap what follows.
+local PAGE_WIDTH = 580
+
+-- the panel's entry in the game's options: the Settings canvas on current clients, the old list otherwise
+local function addToGameOptions(panel)
+  local settings = Settings
+  if settings and settings.RegisterCanvasLayoutCategory then
+    local made, entry = pcall(settings.RegisterCanvasLayoutCategory, panel, panel.name)
+    if not (made and entry) then return nil end
+    if settings.RegisterAddOnCategory then pcall(settings.RegisterAddOnCategory, entry) end
+    return entry
+  end
+  if InterfaceOptions_AddCategory then pcall(InterfaceOptions_AddCategory, panel) end
+  return nil
+end
+
 local function buildOptions()
   if options then return end
-  local o = CreateFrame("Frame", "LayerSwapStealthOptions", UIParent)
-  o.name = "LayerSwap Stealth"
-  o:Hide()
+  local panel = CreateFrame("Frame", "LayerSwapStealthSettings", UIParent)
+  panel.name = "LayerSwap Stealth"
+  panel:Hide()
 
-  local title = o:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  title:SetPoint("TOPLEFT", o, "TOPLEFT", 16, -16)
-  title:SetText("LayerSwap |cfffff569Stealth|r")
-  local version = o:CreateFontString(nil, "OVERLAY", "GameFontDisable")
-  version:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 8, 1)
-  local getMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-  local v = type(getMeta) == "function" and getMeta("LayerSwapStealth", "Version") or nil
-  version:SetText(v and ("v" .. v) or "")
-  local sub = o:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-  sub:SetPoint("RIGHT", o, "RIGHT", -16, 0)
-  sub:SetJustifyH("LEFT")
-  sub:SetText("Keeps LayerSwap's Host off unless you turn it on yourself, and lets you swap while dead or in combat. Settings are per character.")
+  local cursor = -14
+  local toggles = {}
 
-  o.checks = {}
-  local y = -66
-  local function header(text)
-    local h = o:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    h:SetPoint("TOPLEFT", o, "TOPLEFT", 16, y)
-    h:SetText(text)
-    y = y - 26
+  -- a block of text at the cursor; wide text wraps at the page width
+  local function addText(font, indent, content)
+    local fs = panel:CreateFontString(nil, "ARTWORK", font)
+    fs:SetPoint("TOPLEFT", panel, "TOPLEFT", indent, cursor)
+    fs:SetWidth(PAGE_WIDTH - indent)
+    fs:SetJustifyH("LEFT")
+    fs:SetText(content or " ")
+    return fs
   end
-  local function check(key, label, note, get, set)
-    local cb = CreateFrame("CheckButton", "LayerSwapStealthOption" .. key, o, "UICheckButtonTemplate")
-    cb:SetPoint("TOPLEFT", o, "TOPLEFT", 16, y)
-    local name = o:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    name:SetPoint("LEFT", cb, "RIGHT", 4, 1)
-    name:SetPoint("RIGHT", o, "RIGHT", -16, 0)
-    name:SetJustifyH("LEFT")
-    name:SetText(label)
-    local line = o:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    line:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, -3)
-    line:SetPoint("RIGHT", o, "RIGHT", -16, 0)
-    line:SetJustifyH("LEFT")
-    line:SetText(note)
-    cb.get = get
-    cb:SetScript("OnClick", function(self)
-      set(self:GetChecked() and true or false)
-      o.sync()
+  local function below(fs, gap)
+    cursor = cursor - math.max(12, math.ceil(fs:GetStringHeight() or 12)) - (gap or 0)
+  end
+
+  local heading = addText("GameFontNormalLarge", 14, "LayerSwap |cfffff569Stealth|r")
+  local metadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  local version = type(metadata) == "function" and metadata("LayerSwapStealth", "Version")
+  if plain(version) then heading:SetText(heading:GetText() .. "  |cff808080v" .. version .. "|r") end
+  below(heading, 8)
+  below(addText("GameFontHighlight", 14, "Keeps LayerSwap's Host off unless you turn it on yourself, and lets you swap "
+    .. "while dead or in combat. Every setting here is per character."), 14)
+
+  local function section(name)
+    local fs = addText("GameFontNormal", 14, name)
+    local from = 14 + math.ceil(fs:GetStringWidth() or 0) + 8
+    local rule = panel:CreateTexture(nil, "ARTWORK")
+    rule:SetColorTexture(1, 0.82, 0, 0.25)
+    rule:SetSize(math.max(1, PAGE_WIDTH - from), 1)
+    rule:SetPoint("TOPLEFT", panel, "TOPLEFT", from, cursor - 7)
+    below(fs, 6)
+  end
+
+  -- a checkbox with its label beside it and a short explanation under the label
+  local function toggle(key, label, note, isOn, setOn)
+    local box = CreateFrame("CheckButton", "LayerSwapStealth_" .. key, panel, "UICheckButtonTemplate")
+    box:SetSize(26, 26)
+    box:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, cursor + 3)
+    local caption = box.Text or box.text or box:CreateFontString(nil, "ARTWORK")
+    caption:SetFontObject("GameFontHighlight")
+    caption:ClearAllPoints()
+    caption:SetPoint("LEFT", box, "RIGHT", 2, 0)
+    caption:SetText(label)
+    cursor = cursor - 22
+    below(addText("GameFontDisableSmall", 48, note), 10)
+    box:SetScript("OnClick", function(self)
+      setOn(not not self:GetChecked())
+      panel.refresh()
       refreshButtons()
     end)
-    o.checks[#o.checks + 1] = cb
-    y = y - 44
-    return cb
+    toggles[#toggles + 1] = function() box:SetChecked(isOn()) end
   end
 
-  header("Host")
+  local function button(name, width, x, label, onClick)
+    local b = CreateFrame("Button", name, panel, "UIPanelButtonTemplate")
+    b:SetSize(width, 22)
+    b:SetPoint("TOPLEFT", panel, "TOPLEFT", x, cursor)
+    b:SetText(label)
+    b:SetScript("OnClick", onClick)
+    return b
+  end
 
-  check("Active", "Keep Host off when I log in",
+  section("Host")
+  toggle("KeepOff", "Keep Host off when I log in",
     "If you log out with Host off, Stealth turns it off again at your next login.",
     function() return not getDB().paused end,
     function(on) getDB().paused = (not on) or nil end)
-
-  check("AfterSwap", "Keep Host off after a swap",
+  toggle("OffAfterSwap", "Keep Host off after a swap",
     "LayerSwap turns Host on for 4 minutes after you swap. Stealth turns it straight back off.",
     function() return not getDB().allowSwapHost end,
     function(on) getDB().allowSwapHost = (not on) or nil end)
-
-  check("Quiet", "Quiet login",
+  toggle("QuietLogin", "Quiet login",
     "Hide LayerSwap's status lines and print one short line instead.",
     function() return not getDB().loud end,
     function(on) getDB().loud = (not on) or nil end)
 
-  local host = o:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  host:SetPoint("TOPLEFT", o, "TOPLEFT", 20, y - 4)
-  local nextLogin = o:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  nextLogin:SetPoint("TOPLEFT", host, "BOTTOMLEFT", 0, -4)
-  nextLogin:SetPoint("RIGHT", o, "RIGHT", -16, 0)
-  nextLogin:SetJustifyH("LEFT")
-
-  local toggle = CreateFrame("Button", "LayerSwapStealthOptionsHost", o, "UIPanelButtonTemplate")
-  toggle:SetSize(160, 22)
-  toggle:SetPoint("TOPLEFT", nextLogin, "BOTTOMLEFT", -2, -8)
-  toggle:SetScript("OnClick", function()
+  local hostLine = addText("GameFontNormal", 22)
+  below(hostLine, 2)
+  local loginLine = addText("GameFontHighlightSmall", 22)
+  below(loginLine, 6)
+  local hostButton = button("LayerSwapStealth_HostButton", 160, 20, "", function()
     local on = hostOn()
     if on == nil then return end
     runLS(on and "off" or "on", false)
-    o.sync()
+    panel.refresh()
   end)
-  y = y - 82
+  cursor = cursor - 22 - 18
 
-  header("Swapping" .. (FOREVER and "" or " |cffaaaaaa(WoW Forever only)|r"))
-
-  check("Dead", "Swap while dead",
+  section("Swapping" .. (FOREVER and "" or " |cffaaaaaa(WoW Forever only)|r"))
+  toggle("WhileDead", "Swap while dead",
     "LayerSwap won't ask for a swap while you're dead or a ghost. Stealth asks for you instead.",
     function() return getDB().allowDead ~= false end,
     function(on) if on then getDB().allowDead = nil else getDB().allowDead = false end end)
-
-  check("Combat", "Swap in combat",
+  toggle("InCombat", "Swap in combat",
     "LayerSwap won't ask in combat or for " .. Ask.REST .. " seconds after it. Stealth asks for you instead.",
     function() return getDB().allowCombat ~= false end,
     function(on) if on then getDB().allowCombat = nil else getDB().allowCombat = false end end)
+  below(addText("GameFontHighlightSmall", 22, "Use LayerSwap's own Swap button as usual - the panel button, the mini bar "
+    .. "logo or your swap key. /lss swap works too. A host whose swap didn't hold is skipped for 10 minutes."), 14)
 
-
-  local how = o:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  how:SetPoint("TOPLEFT", o, "TOPLEFT", 20, y - 2)
-  how:SetPoint("RIGHT", o, "RIGHT", -16, 0)
-  how:SetJustifyH("LEFT")
-  how:SetText("Use LayerSwap's own Swap button as usual - the panel button, the mini bar logo or your swap key. /lss swap works too. "
-    .. "These swaps count toward the zone's swap limit LayerSwap shows, and a host whose swap didn't hold is skipped for 10 minutes.")
-  y = y - 48   -- three lines
-
-  local warn = o:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  warn:SetPoint("TOPLEFT", o, "TOPLEFT", 20, y - 2)
-  warn:SetPoint("RIGHT", o, "RIGHT", -16, 0)
-  warn:SetJustifyH("LEFT")
-  local turnOffOther = CreateFrame("Button", "LayerSwapStealthOptionsOther", o, "UIPanelButtonTemplate")
-  turnOffOther:SetSize(240, 22)
-  turnOffOther:SetPoint("TOPLEFT", warn, "BOTTOMLEFT", -2, -6)
-  turnOffOther:SetText("Turn off LayerSwapWhileDead and reload")
-  turnOffOther:SetScript("OnClick", function()
+  local otherLine = addText("GameFontHighlightSmall", 22)
+  below(otherLine, 6)
+  local otherButton = button("LayerSwapStealth_OtherButton", 240, 20, "Turn off LayerSwapWhileDead and reload", function()
     local disable = (C_AddOns and C_AddOns.DisableAddOn) or DisableAddOn
     if type(disable) ~= "function" then return end
     pcall(disable, "LayerSwapWhileDead", UnitGUID("player"))
     ReloadUI()
   end)
 
-  o.sync = function()
-    for _, cb in ipairs(o.checks) do cb:SetChecked(cb.get()) end
-    host:SetText(hostText())
-    nextLogin:SetText(nextLoginText())
+  panel.refresh = function()
+    for _, update in ipairs(toggles) do update() end
+    hostLine:SetText(hostText())
+    loginLine:SetText(nextLoginText())
     local on = hostOn()
-    toggle:SetText(on and "Turn Host off" or "Turn Host on")
-    if on == nil then toggle:Disable() else toggle:Enable() end
+    hostButton:SetText(on and "Turn Host off" or "Turn Host on")
+    hostButton:SetEnabled(on ~= nil)
     local other = otherAddonLoaded()
-    warn:SetText(other
-      and "|cffffff00LayerSwapWhileDead is also loaded.|r Stealth does the same through LayerSwap's own button now, so its extra button isn't needed."
-      or "")
-    turnOffOther:SetShown(other)
+    otherLine:SetText(other and ("|cffffff00LayerSwapWhileDead is also loaded.|r Stealth does the same through "
+      .. "LayerSwap's own button now, so its extra button isn't needed.") or "")
+    otherButton:SetShown(other)
   end
-  o:SetScript("OnShow", o.sync)
+  panel:SetScript("OnShow", panel.refresh)
 
-  if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
-    local ok, cat = pcall(Settings.RegisterCanvasLayoutCategory, o, o.name)
-    if ok and cat then
-      category = cat
-      pcall(Settings.RegisterAddOnCategory, cat)
-    end
-  elseif InterfaceOptions_AddCategory then
-    pcall(InterfaceOptions_AddCategory, o)
-  end
-  options = o
+  category = addToGameOptions(panel)
+  options = panel
 end
 
 local function openOptions()

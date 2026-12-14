@@ -26,7 +26,7 @@ LayerSwap's other features still work: swapping layers, seeing which layer you'r
 
 ## Requirements
 
-- **LayerSwap**, installed and enabled
+- **LayerSwap** by Adam5288, installed and enabled. LayerSwap Stealth is a separate add-on by [Bennylavaa](https://github.com/Bennylavaa) and isn't made or supported by LayerSwap's author.
 - WoW Classic Era / Season of Discovery, Classic Anniversary (Forever) or TBC Anniversary. It runs on the same game versions as LayerSwap.
 
 ## Installation
@@ -66,11 +66,6 @@ LayerSwap: you are on layer ... Hosting is OFF ...
 ```
 
 That line means it worked.
-
-## Credits
-
-- **LayerSwap** is made by Adam5288. This add-on only uses LayerSwap's `/ls off` command and reads its Host setting. It doesn't include any of LayerSwap's code.
-- **LayerSwap Stealth** is made by [Bennylavaa](https://github.com/Bennylavaa).
 
 ## License
 
