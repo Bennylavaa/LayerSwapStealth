@@ -1,5 +1,9 @@
 # LayerSwap Stealth
 
+## v1.2.1 (2026-12-21)
+
+Checked with LayerSwap 1.14.88. No changes were needed.
+
 ## v1.2.0 (2026-12-14)
 
 - **New logo.** LayerSwap Stealth has its own icon now: three stacked layers inside two circling swap arrows, with the top layer drawn as a dashed ghost and a moon in the corner. It replaces the old one, which was based on LayerSwap's logo.
