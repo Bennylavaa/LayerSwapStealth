@@ -24,6 +24,15 @@ LayerSwap is built to turn **Host** back on at every login, even if you switched
 
 LayerSwap's other features still work: swapping layers, seeing which layer you're on, the panel and the mini bar.
 
+## One Swap button (WoW Forever)
+
+LayerSwap won't ask for a swap while you're dead, a ghost, in combat or just out of it. Stealth's own Swap button works at those times and the rest of the time too.
+
+- It shows where the swap is: asking, in the host's group, or waiting for the zone's swap limit.
+- Drag it anywhere. `/lss options` can move it, reset its place or turn it off.
+- `/lss swap` does the same as the button.
+- LayerSwap's own buttons still work. While you're dead or in combat, its mini bar logo and swap key ask through Stealth.
+
 ## Requirements
 
 - **LayerSwap** by Adam5288, installed and enabled. LayerSwap Stealth is a separate add-on by [Bennylavaa](https://github.com/Bennylavaa) and isn't made or supported by LayerSwap's author.
@@ -48,7 +57,8 @@ Interface\AddOns\LayerSwapStealth\
 ├── LayerSwapStealth.lua
 └── Media\
     ├── icon.png
-    └── logo.tga
+    ├── logo.tga
+    └── state_*.tga
 
 Interface\AddOns\!LayerSwapStealthLoader\
 ├── !LayerSwapStealthLoader.toc

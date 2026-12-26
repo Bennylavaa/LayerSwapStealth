@@ -1,5 +1,15 @@
 # LayerSwap Stealth
 
+## v1.2.2 (2026-12-26)
+
+- **Stealth has its own Swap button.** One button for every swap, whether you're alive, dead or in combat. LayerSwap 1.14.91 changed its panel so Stealth no longer worked from the panel's Swap button.
+- **It shows where the swap is:** Swap layer, Cancel swap, Stop asking, Leave group, or how long to wait when the zone's swaps are used up, each with its own icon. It hides in instances.
+- **It counts your swaps.** The button shows how many of the zone's 10 swaps you've used in the last hour, like `3/10`, and its tooltip shows when the next one comes back. Swaps made with LayerSwap's own button are included.
+- **Put it where you like.** Drag it anywhere; its place is saved per character. `/lss options` can move it, reset its place or turn it off.
+- `/lss swap` now works while you're alive and out of combat too.
+- LayerSwap's own panel, mini bar logo and swap key still work. While you're dead or in combat, the mini bar logo and swap key ask through Stealth, as before.
+- A host's group is recognised even when its invite wasn't, so Stealth still leaves it for you after the swap.
+
 ## v1.2.1 (2026-12-21)
 
 Checked with LayerSwap 1.14.88. No changes were needed.

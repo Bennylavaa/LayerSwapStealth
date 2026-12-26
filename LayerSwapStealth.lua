@@ -164,6 +164,13 @@ function Ask.blocked()
   end
 end
 
+-- why a swap may not start now although Stealth could ask: the player turned that kind of swap off
+function Ask.turnedOff()
+  local db = getDB()
+  if isDead() then return db.allowDead == false and "Swap while dead" or nil end
+  if db.allowCombat == false and (inFight() or (Ask.foughtAt and GetTime() - Ask.foughtAt < Ask.REST)) then return "Swap in combat" end
+end
+
 -- The layer: a creature's GUID carries it (Creature-0-<server>-<map>-<zoneUID>-...), the same id LayerSwap uses.
 function Ask.read(unit)
   if GetTime() < (Ask.staleUntil or 0) then return end
@@ -260,12 +267,10 @@ end
 
 function Ask.start()
   if Ask.req then Ask.stop("swap request cancelled."); return end
-  if not FOREVER then say("swapping while dead or in combat is for WoW Forever only."); return end
-  local why = Ask.blocked()
-  if not why then
-    say("nothing is stopping LayerSwap's own Swap button right now - use that.")
-    return
-  end
+  if not FOREVER then say("Stealth's swaps are for WoW Forever only."); return end
+  local off = Ask.turnedOff()
+  if off then say("\"" .. off .. "\" is turned off in /lss options."); return end
+  local why = Ask.blocked()   -- nil on an ordinary swap
   if type(LayerSwapDB) ~= "table" then say("LayerSwap isn't loaded."); return end
   if IsInGroup() then say("leave your group first."); return end
   if flag(IsInInstance) then say("swaps work in the open world only."); return end
@@ -319,7 +324,7 @@ function Ask.start()
     return
   end
   Ask.whoAt = now
-  say("asking for a swap (" .. (why == "dead" and "dead" or "in combat") .. ") - searching " .. zname .. "...")
+  say("asking for a swap" .. (why == "dead" and " (dead)" or why and " (in combat)" or "") .. " - searching " .. zname .. "...")
   if why == "dead" and not Ask.toldDeadRest then
     -- LayerSwap 1.14.72 hosts rest a guest that joins dead or as a ghost: no invite from that host for 24 hours
     Ask.toldDeadRest = true
@@ -523,6 +528,20 @@ function Ask.capLeft()
   return math.max(0, untilAt - now)
 end
 
+-- swaps made in this zone in the last hour (both counts), and the seconds until the earliest of them runs out
+function Ask.capUsed()
+  local key, now = zoneKey(), time()
+  if not key then return 0 end
+  local used, first = 0, nil
+  for _, t in ipairs(recentSwaps(key, now)) do
+    if now - t < HOUR then
+      used = used + 1
+      first = first or t
+    end
+  end
+  return used, first and first + HOUR - now
+end
+
 -- the game moved you: one more of the zone's swaps
 function Ask.capMoved()
   local key = zoneKey()
@@ -646,23 +665,38 @@ function Ask.invite(name, otherShard)
   say("invite from " .. name .. " - accept it to swap.")
 end
 
-function Ask.join()
-  local req = Ask.req
-  if not req or not IsInGroup() then return end
-  if not req.inviter or GetTime() - req.inviteAt > 65 then Ask.stop("you joined a group - swap request stopped."); return end
-  local j = { layer = req.layer, host = req.inviter, at = GetTime() }
-  Ask.stop()
-  Ask.joined = j
-  refreshButtons()
-  Ask.watch(j)
-end
-
 -- the host's party unit: the group's leader
 local function hostUnit()
   for i = 1, 4 do
     local unit = "party" .. i
     if flag(UnitExists, unit) and flag(UnitIsGroupLeader, unit) then return unit end
   end
+end
+
+-- the group's leader, when it's a player we asked: the host, even if its invite was never seen as one
+function Ask.askedLeader(req)
+  local unit = hostUnit()
+  local name = unit and GetUnitName and GetUnitName(unit, false)
+  if plain(name) and Ask.wasAsked(req, name) and not isFriend(name) then return name end
+end
+
+function Ask.join()
+  local req = Ask.req
+  if not req or not IsInGroup() then return end
+  if not req.inviter then
+    if not hostUnit() and not req.rosterLate then   -- the group's members can come a moment after the join
+      req.rosterLate = true
+      C_Timer.After(1, function() if Ask.req == req then Ask.join() end end)
+      return
+    end
+    req.inviter, req.inviteAt = Ask.askedLeader(req), GetTime()
+  end
+  if not req.inviter or GetTime() - req.inviteAt > 65 then Ask.stop("you joined a group - swap request stopped."); return end
+  local j = { layer = req.layer, host = req.inviter, at = GetTime() }
+  Ask.stop()
+  Ask.joined = j
+  refreshButtons()
+  Ask.watch(j)
 end
 
 -- true while the game shows the host on another layer (its party frame's "different shard")
@@ -734,8 +768,8 @@ function Ask.moved()
   Ask.capMoved()
   Ask.greet()
   if type(LayerSwapDB) == "table" and LayerSwapDB.stayInGroup then   -- LayerSwap's Auto leave is off
+    -- Ask.joined stays until the group is left, so the button keeps offering "Leave group"
     say("swapped. LayerSwap's Auto leave is off, so you're still in the group.")
-    Ask.joined = nil
     refreshButtons()
     return
   end
@@ -749,9 +783,9 @@ function Ask.moved()
   end)
 end
 
--- LayerSwap's own Swap button does it: while LayerSwap would refuse (dead, in combat) a press of its mini-bar
--- logo or its swap key goes to Stealth, and its panel button - switched off by LayerSwap then - gets a Stealth
--- button laid exactly over it. Nothing in LayerSwap is changed; out of those moments every press is LayerSwap's.
+-- How a swap is started: Stealth's own button or /lss swap, alive or not, always run by Stealth so the button can show
+-- how far it is. LayerSwap's mini-bar logo and swap key stay LayerSwap's, except while it would refuse (dead, in
+-- combat) or a Stealth swap is under way: then their presses go to Stealth.
 
 local function otherAddonLoaded()
   local f = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
@@ -782,57 +816,181 @@ function Ask.hookKey()
   local original = LayerSwap_SwapKey
   LayerSwap_SwapKey = function(...)
     if Ask.takes() then Ask.press(); return end
+    if not IsInGroup() then Ask.theirsAt = GetTime() end
     return original(...)
   end
-  Ask.keyHooked = true
+  Ask.keyHooked, Ask.theirKey = true, original
 end
 
-local cover   -- the Stealth button over LayerSwap's panel Swap button
+-- Stealth's own Swap button. It belongs to no LayerSwap window, can be dragged anywhere, and keeps its place per
+-- character as the distance of its centre from the screen's bottom left corner.
+local Btn = { WIDTH = 152, HEIGHT = 30, START_Y = -170 }
 
-local function coverText()
-  if Ask.req then return Ask.req.phase == "wait" and "Stop asking" or "Cancel swap" end
-  if Ask.joined then return "Leave group" end
+-- the button's words, its icon (Media\state_<icon>), and true when it's greyed: nothing can be started now
+function Btn.label()
+  if Btn.placing then return "Drag me", "swap" end
+  if Ask.req then return Ask.req.phase == "wait" and "Stop asking" or "Cancel swap", "stop" end
+  if Ask.joined or Ask.theirs then return "Leave group", "leave" end
+  if IsInGroup() then return "In a group", "group", true end
+  if flag(UnitOnTaxi, "player") then return "In flight", "flight", true end
   local held = Ask.capLeft()
-  if held > 0 then return "Wait " .. Ask.clock(held) end   -- as LayerSwap's own button reads it
-  return "Swap layer"
+  if held > 0 then return "Wait " .. Ask.clock(held), "wait", true end
+  return "Swap layer", "swap"
 end
 
-local function coverTooltip(self)
+function Btn.wanted()
+  if Btn.placing or Btn.dragging then return true end
+  if getDB().hideButton then return false end
+  return Ask.req ~= nil or Ask.joined ~= nil or not flag(IsInInstance)
+end
+
+-- a group joined through LayerSwap's own swap is LayerSwap's to leave; everything else is Stealth's
+function Btn.press()
+  if Ask.theirs and not Ask.joined and IsInGroup() and Ask.theirKey then Ask.theirKey(); return end
+  Ask.press()
+end
+
+function Btn.place()
+  local spot = getDB().buttonSpot
+  Btn.frame:ClearAllPoints()
+  if type(spot) == "table" and type(spot.x) == "number" and type(spot.y) == "number" then
+    Btn.frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", spot.x, spot.y)
+  else
+    Btn.frame:SetPoint("CENTER", UIParent, "CENTER", 0, Btn.START_Y)
+  end
+end
+
+function Btn.dropped()
+  if not Btn.dragging then return end
+  Btn.dragging, Btn.droppedAt = nil, GetTime()
+  Btn.frame:StopMovingOrSizing()
+  Btn.frame:SetUserPlaced(false)   -- the place is kept in Stealth's own settings, not the game's layout file
+  local x, y = Btn.frame:GetCenter()
+  if x and y then getDB().buttonSpot = { x = x, y = y } end
+  Btn.place()
+  refreshButtons()
+end
+
+function Btn.tooltip()
   if not GameTooltip then return end
-  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-  GameTooltip:SetText(coverText())
-  if not Ask.req and not Ask.joined then
-    if Ask.capLeft() > 0 then
-      GameTooltip:AddLine("No swaps left in this zone - the game allows " .. Ask.CAP .. " an hour. Another zone may"
-        .. " work now.", 1, 1, 1, true)
-    else
-      local why = Ask.blocked()
-      GameTooltip:AddLine("LayerSwap won't ask " .. (why == "dead" and "while you're dead" or "in combat")
-        .. ", so LayerSwap Stealth asks for you.", 1, 1, 1, true)
-    end
+  GameTooltip:SetOwner(Btn.frame, "ANCHOR_RIGHT")
+  GameTooltip:SetText("LayerSwap Stealth")
+  local line
+  if Btn.placing then
+    line = "Drag the button where you want it, then click it to finish."
+  elseif Ask.req then
+    line = "Asking for a swap. Click to stop."
+  elseif Ask.joined or Ask.theirs then
+    line = "You're in the host's group. Click to leave it."
+  elseif IsInGroup() then
+    line = "Leave your group first, then swap."
+  elseif flag(UnitOnTaxi, "player") then
+    line = "Swaps work once you land."
+  elseif Ask.capLeft() > 0 then
+    line = "No swaps left in this zone - the game allows " .. Ask.CAP .. " an hour. Another zone may work now."
+  else
+    line = "Ask LayerSwap hosts in your zone for another layer. Works alive, dead or in combat."
+  end
+  GameTooltip:AddLine(line, 1, 1, 1, true)
+  if not Btn.placing then
+    local used, back = Ask.capUsed()
+    local count = used .. " of about " .. Ask.CAP .. " swaps used in this zone in the last hour."
+    if back then count = count .. " The next one comes back in " .. Ask.clock(back) .. "." end
+    GameTooltip:AddLine(count, 1, 0.82, 0, true)
+    GameTooltip:AddLine("Drag to move.", 0.6, 0.6, 0.6)
   end
   GameTooltip:Show()
+end
+
+function Btn.build()
+  local b = CreateFrame("Button", "LayerSwapStealthSwapButton", UIParent)
+  Btn.frame = b
+  b:SetSize(Btn.WIDTH, Btn.HEIGHT)
+  b:SetClampedToScreen(true)
+  b:SetMovable(true)
+  b:RegisterForDrag("LeftButton")
+
+  local rim = b:CreateTexture(nil, "BACKGROUND")
+  rim:SetAllPoints(b)
+  rim:SetColorTexture(0.35, 0.41, 0.64, 1)
+  local fill = b:CreateTexture(nil, "BORDER")
+  fill:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+  fill:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -1, 1)
+  fill:SetColorTexture(0.10, 0.12, 0.22, 1)
+  local glow = b:CreateTexture(nil, "HIGHLIGHT")
+  glow:SetAllPoints(fill)
+  glow:SetColorTexture(1, 1, 1, 0.10)
+
+  local icon = b:CreateTexture(nil, "ARTWORK")
+  icon:SetSize(18, 18)
+  icon:SetPoint("LEFT", b, "LEFT", 7, 0)
+  Btn.icon = icon
+  Btn.text = b:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+  Btn.text:SetPoint("LEFT", icon, "RIGHT", 6, 0)
+  Btn.count = b:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")   -- swaps used in this zone, "3/10"
+  Btn.count:SetPoint("RIGHT", b, "RIGHT", -7, 0)
+  Btn.text:SetPoint("RIGHT", Btn.count, "LEFT", -4, 0)
+  Btn.text:SetJustifyH("LEFT")
+
+  b:SetScript("OnDragStart", function()
+    Btn.dragging = true
+    if GameTooltip then GameTooltip:Hide() end
+    b:StartMoving()
+  end)
+  b:SetScript("OnDragStop", Btn.dropped)
+  b:SetScript("OnHide", Btn.dropped)   -- hidden with the whole interface in the middle of a drag
+  b:SetScript("OnClick", function()
+    -- letting go after a drag is not a press
+    if Btn.dragging or GetTime() - (Btn.droppedAt or -1) < 0.2 then return end
+    if Btn.placing then Btn.setPlacing(false); return end
+    Btn.press()
+  end)
+  b:SetScript("OnEnter", Btn.tooltip)
+  b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  b:Hide()
+  Btn.place()
+end
+
+-- shown over everything, the options window too, until it's clicked
+function Btn.setPlacing(on)
+  Btn.placing = on or nil
+  refreshButtons()
+  if Btn.frame then Btn.frame:SetFrameStrata(on and "FULLSCREEN_DIALOG" or "MEDIUM") end
+end
+
+function Btn.resetSpot()
+  getDB().buttonSpot = nil
+  if Btn.frame then Btn.place() end
 end
 
 refreshButtons = function()
   if not FOREVER then return end
   Ask.hookKey()
-  local under = _G.LayerSwapPanelSwapButton
-  if not cover and under then
-    local b = CreateFrame("Button", "LayerSwapStealthSwapButton", under:GetParent(), "UIPanelButtonTemplate")
-    b:SetAllPoints(under)
-    b:SetScript("OnClick", function() Ask.press() end)
-    b:SetScript("OnEnter", coverTooltip)
-    b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-    b:Hide()
-    cover = b
+  local show = Btn.wanted()
+  if not Btn.frame then
+    if not show then return end
+    Btn.build()
   end
-  if cover then
-    cover:SetFrameLevel(under:GetFrameLevel() + 5)
-    cover:SetShown(Ask.takes())
-    cover:SetText(coverText())
-    if GameTooltip and GameTooltip:IsOwned(cover) then coverTooltip(cover) end
+  if show then
+    local text, icon, greyed = Btn.label()
+    Btn.text:SetText(text)
+    local used = Ask.capUsed()
+    Btn.count:SetText(Btn.placing and "" or used .. "/" .. Ask.CAP)
+    if used >= Ask.CAP - 2 then Btn.count:SetTextColor(1, 0.82, 0) else Btn.count:SetTextColor(0.6, 0.6, 0.6) end
+    if Btn.shownIcon ~= icon then
+      Btn.shownIcon = icon
+      Btn.icon:SetTexture("Interface\\AddOns\\LayerSwapStealth\\Media\\state_" .. icon)
+    end
+    if greyed then
+      Btn.text:SetTextColor(0.6, 0.6, 0.6)
+      Btn.icon:SetVertexColor(0.6, 0.6, 0.6)
+    else
+      Btn.text:SetTextColor(1, 1, 1)
+      Btn.icon:SetVertexColor(0.47, 0.87, 0.77)
+    end
   end
+  Btn.frame:SetShown(show)
+  if show and not Btn.dragging and GameTooltip and GameTooltip:IsOwned(Btn.frame) then Btn.tooltip() end
 end
 
 local askFrame = CreateFrame("Frame")
@@ -871,8 +1029,9 @@ askFrame:SetScript("OnEvent", function(_, ev, a1, a2, a3, a4, _, a6)
     -- the roster update catches a join the game sent no GROUP_JOINED for
     if Ask.req and Ask.req.inviter and IsInGroup() then Ask.join() end
     if ev == "GROUP_JOINED" and Ask.req and IsInGroup() then Ask.join() end
+    if ev == "GROUP_JOINED" and not Ask.req and not Ask.joined and GetTime() - (Ask.theirsAt or -1000) < 90 then Ask.theirs = true end
   elseif ev == "GROUP_LEFT" then
-    Ask.joined = nil
+    Ask.joined, Ask.theirs, Ask.theirsAt = nil, nil, nil
   elseif ev == "SHARD_TRANSFER" then
     if Ask.req and Ask.req.inviter and IsInGroup() then Ask.join() end   -- moved before the join was noticed
     Ask.shifted()
@@ -887,11 +1046,12 @@ askFrame:SetScript("OnEvent", function(_, ev, a1, a2, a3, a4, _, a6)
     Ask.shifted()
     if Ask.req and ev == "ZONE_CHANGED_NEW_AREA" then Ask.stop("stopped - you changed zone.") end
   elseif ev == "PLAYER_TARGET_CHANGED" then
-    Ask.read("target")
+    return Ask.read("target")      -- these three come often and change nothing on the button by themselves
   elseif ev == "UPDATE_MOUSEOVER_UNIT" then
-    Ask.read("mouseover")
+    return Ask.read("mouseover")
   elseif ev == "NAME_PLATE_UNIT_ADDED" then
     if plain(a1) then Ask.read(a1) end
+    return
   end
   refreshButtons()
 end)
@@ -1035,8 +1195,18 @@ local function buildOptions()
     "LayerSwap won't ask in combat or for " .. Ask.REST .. " seconds after it. Stealth asks for you instead.",
     function() return getDB().allowCombat ~= false end,
     function(on) if on then getDB().allowCombat = nil else getDB().allowCombat = false end end)
-  below(addText("GameFontHighlightSmall", 22, "Use LayerSwap's own Swap button as usual - the panel button, the mini bar "
-    .. "logo or your swap key. /lss swap works too. A host whose swap didn't hold is skipped for 10 minutes."), 14)
+  toggle("ShowButton", "Show the Swap button",
+    "One button for every swap, whether you're alive, dead or in combat. Drag it anywhere.",
+    function() return not getDB().hideButton end,
+    function(on) getDB().hideButton = (not on) or nil end)
+  button("LayerSwapStealth_MoveButton", 130, 46, "Move the button", function()
+    if not FOREVER then say("the Swap button is for WoW Forever only."); return end
+    Btn.setPlacing(not Btn.placing)
+  end)
+  button("LayerSwapStealth_ResetButton", 130, 182, "Reset its place", Btn.resetSpot)
+  cursor = cursor - 22 - 10
+  below(addText("GameFontHighlightSmall", 22, "/lss swap, LayerSwap's mini bar logo and your swap key work too. A host "
+    .. "whose swap didn't hold is skipped for 10 minutes."), 10)
 
   local otherLine = addText("GameFontHighlightSmall", 22)
   below(otherLine, 6)
@@ -1055,8 +1225,8 @@ local function buildOptions()
     hostButton:SetText(on and "Turn Host off" or "Turn Host on")
     hostButton:SetEnabled(on ~= nil)
     local other = otherAddonLoaded()
-    otherLine:SetText(other and ("|cffffff00LayerSwapWhileDead is also loaded.|r Stealth does the same through "
-      .. "LayerSwap's own button now, so its extra button isn't needed.") or "")
+    otherLine:SetText(other and ("|cffffff00LayerSwapWhileDead is also loaded.|r Stealth does the same "
+      .. "now, so you don't need both.") or "")
     otherButton:SetShown(other)
   end
   panel:SetScript("OnShow", panel.refresh)
@@ -1092,7 +1262,7 @@ frame:SetScript("OnEvent", function(self, event, isLogin)
     if C_Timer and C_Timer.NewTicker then
       C_Timer.NewTicker(1, function()
         afterSwapCheck()
-        refreshButtons()   -- the rest after a fight runs out, LayerSwap's mini bar appears late
+        refreshButtons()   -- the rest after a fight runs out, a wait counts down
       end)
     end
     return
@@ -1107,7 +1277,7 @@ frame:SetScript("OnEvent", function(self, event, isLogin)
   self:UnregisterEvent("PLAYER_ENTERING_WORLD")
   if FOREVER and otherAddonLoaded() then
     C_Timer.After(3, function()
-      say("|cffffff00LayerSwapWhileDead is also loaded|r - Stealth swaps while dead or in combat through LayerSwap's own button now. /lss options has a button to turn it off.")
+      say("|cffffff00LayerSwapWhileDead is also loaded|r - Stealth swaps while dead or in combat itself now. /lss options has a button to turn it off.")
     end)
   end
   local first = not db.loaded
@@ -1146,7 +1316,7 @@ SlashCmdList["LAYERSWAPSTEALTH"] = function(msg)
   elseif msg == "options" or msg == "config" or msg == "settings" then
     openOptions()
   else
-    say("/lss - status   /lss options - settings   /lss swap - swap while dead or in combat   /lss pause - stop keeping Host off on this character   /lss resume - start again")
+    say("/lss - status   /lss options - settings   /lss swap - swap layers   /lss pause - stop keeping Host off on this character   /lss resume - start again")
   end
   syncOptions()
 end
