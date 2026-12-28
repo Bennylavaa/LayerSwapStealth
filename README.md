@@ -29,6 +29,8 @@ LayerSwap's other features still work: swapping layers, seeing which layer you'r
 LayerSwap won't ask for a swap while you're dead, a ghost, in combat or just out of it. Stealth's own Swap button works at those times and the rest of the time too.
 
 - It shows where the swap is: asking, in the host's group, or waiting for the zone's swap limit.
+- It shows how many of the zone's 10 swaps you've used, how many players heard you, and whether LayerSwap's Host is on or off.
+- It follows LayerSwap's Auto leave setting and the leave time you picked there.
 - Drag it anywhere. `/lss options` can move it, reset its place or turn it off.
 - `/lss swap` does the same as the button.
 - LayerSwap's own buttons still work. While you're dead or in combat, its mini bar logo and swap key ask through Stealth.

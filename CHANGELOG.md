@@ -1,5 +1,14 @@
 # LayerSwap Stealth
 
+## v1.2.3 (2026-12-28)
+
+Updated for LayerSwap 1.14.92.
+
+- **More on the Swap button.** A second line shows what's going on: how many players were asked and heard you, when to accept an invite, the countdown to leaving the group, whether your layer still needs reading, and whether LayerSwap's Host is on or off. The tooltip has the details.
+- **Follows LayerSwap's Auto leave every time.** With Auto leave off, Stealth now stays in the host's group even when the swap didn't move you. Click **Leave group** when you're ready.
+- **Uses your leave time.** Stealth leaves the group after the number of seconds you picked in LayerSwap's options (3.5 unless you changed it) instead of always 6.
+- **More patience with slow swaps.** Stealth waits up to 30 seconds for the game to move you, up from 15, and 12 seconds instead of 6 when the host looks to be on your layer.
+
 ## v1.2.2 (2026-12-26)
 
 - **Stealth has its own Swap button.** One button for every swap, whether you're alive, dead or in combat. LayerSwap 1.14.91 changed its panel so Stealth no longer worked from the panel's Swap button.

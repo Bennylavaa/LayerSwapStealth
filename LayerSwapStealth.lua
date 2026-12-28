@@ -82,8 +82,9 @@ local Ask = {
   WHO_EVERY = 5,          -- the server's gap between /who searches
   WHO_TIMEOUT = 15,
   REMEMBER = 300,         -- a player asked is not asked again for this long
-  LEAVE_AFTER = 6,        -- seconds in the host's group after the move, as LayerSwap's Auto leave (6 s from 1.14.69)
-  JOIN_TIMEOUT = 15,      -- no move seen by then: the swap failed, the group is left
+  LEAVE_AFTER = 3.5,      -- seconds in the host's group after the move, until the player picks a time in LayerSwap
+  JOIN_TIMEOUT = 30,      -- no move seen by then: the swap failed
+  LATE_MOVE = 30,         -- a move this long after a swap was given up on, still in the group, is still that swap
   CLASSES = { "DRUID", "HUNTER", "MAGE", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR" },   -- both factions have all nine on WoW Forever
   recent = {}, round = 0, movedAt = 0,
 }
@@ -298,7 +299,7 @@ function Ask.start()
   local x, y = mapSpot(zone)
   local line = "inv layer <LS " .. zone .. " not " .. layer .. " r3"
     .. (x and string.format(" %.1f,%.1f", x * 100, y * 100) or "") .. ">"
-  local req = { zone = zone, layer = layer, line = line, queue = {}, asked = {}, askedFirst = {}, heard = {}, hosts = 0,
+  local req = { zone = zone, layer = layer, line = line, queue = {}, asked = {}, askedFirst = {}, heard = {}, heardBy = 0, hosts = 0,
                 sent = 0, rounds = 0, phase = "search", why = why }
   Ask.req = req
   Ask.hush(req)
@@ -414,7 +415,7 @@ function Ask.send(req)
     end
     return
   end
-  req.phase = "wait"
+  req.phase, req.waitUntil = "wait", GetTime() + Ask.WAIT
   say("asked " .. req.sent .. (req.sent == 1 and " player" or " players") .. " - accept a host's invite when it comes.")
   refreshButtons()
   C_Timer.After(Ask.WAIT, function()
@@ -431,7 +432,7 @@ function Ask.heard(text, sender)
   local _, whoFirst = nameKeys(who)
   local _, meFirst = nameKeys(UnitName("player"))
   if not whoFirst or whoFirst ~= meFirst then return end
-  req.heard[from] = true
+  req.heard[from], req.heardBy = true, req.heardBy + 1
   if mark == "h" then
     req.hosts = req.hosts + 1
     if req.hosts == 1 then say("a host heard you - an invite is on the way.") end
@@ -598,7 +599,7 @@ end
 -- skipped for SKIP_FOR seconds: not asked, so the next press doesn't waste a swap on it.
 
 Ask.SKIP_FOR, Ask.BACK_WATCH, Ask.BORDER = 600, 12, 3
-Ask.SAME_LEAVE = 6                  -- seconds in a group whose host shares your layer before leaving it
+Ask.SAME_LEAVE = 12                 -- seconds in a group whose host shares your layer before the swap is given up on
 Ask.skipped = {}
 
 function Ask.skipping(name)
@@ -715,8 +716,25 @@ local function leaveGroup()
   return type(leave) == "function" and pcall(leave)
 end
 
--- the swap ends without a move: leave the group and say why
+-- LayerSwap's Auto leave, on its options page: whether the host's group is left for the player, and how many seconds
+-- after the move (2 to 11). Only read.
+local function autoLeaves() return not (type(LayerSwapDB) == "table" and LayerSwapDB.stayInGroup == true) end
+
+local function leaveDelay()
+  local picked = type(LayerSwapDB) == "table" and LayerSwapDB.leaveAfter
+  if type(picked) ~= "number" or picked ~= picked then return Ask.LEAVE_AFTER end
+  return math.min(11, math.max(2, picked))
+end
+
+-- the swap ends without a move: say why, and leave the group unless Auto leave is off
 local function endUnmoved(j, line)
+  if not autoLeaves() then
+    -- Ask.joined stays until the group is left, so the button keeps offering "Leave group"
+    j.gaveUpAt = GetTime()
+    refreshButtons()
+    say(line .. " LayerSwap's Auto leave is off, so you're still in the group - leave it before you swap again.")
+    return
+  end
   Ask.joined = nil
   refreshButtons()
   if leaveGroup() then say(line .. " Left the group.") else say(line .. " Leave the group yourself.") end
@@ -729,7 +747,7 @@ end
 --   the host still shows on another shard at JOIN_TIMEOUT - the game refused the move, or something else held it.
 -- Either way the host is skipped and the refusal is counted (Ask.refusal), so Stealth waits out a used-up zone.
 function Ask.watch(j)
-  if Ask.joined ~= j or j.movedAt then return end
+  if Ask.joined ~= j or j.movedAt or j.gaveUpAt then return end
   if not IsInGroup() then Ask.joined = nil; refreshButtons(); return end
   local apart, now = hostApart(), GetTime()
   if apart then j.wasApart, j.hereAt = true, nil end
@@ -764,18 +782,25 @@ end
 function Ask.moved()
   local j = Ask.joined
   if not j or j.movedAt then return end
+  if j.gaveUpAt and GetTime() - j.gaveUpAt > Ask.LATE_MOVE then return end   -- in the group by choice: a zone border, not the swap
   j.movedAt = GetTime()
+  if j.gaveUpAt then   -- a slow move after all: the host is fine
+    local whole = nameKeys(j.host)
+    if whole then Ask.skipped[whole] = nil end
+  end
   Ask.capMoved()
   Ask.greet()
-  if type(LayerSwapDB) == "table" and LayerSwapDB.stayInGroup then   -- LayerSwap's Auto leave is off
+  if not autoLeaves() then
     -- Ask.joined stays until the group is left, so the button keeps offering "Leave group"
     say("swapped. LayerSwap's Auto leave is off, so you're still in the group.")
     refreshButtons()
     return
   end
-  say("swapped - leaving the host's group in " .. Ask.LEAVE_AFTER .. " seconds.")
-  C_Timer.After(Ask.LEAVE_AFTER, function()
-    if Ask.joined ~= j then return end
+  local delay = leaveDelay()
+  j.leaveAt = GetTime() + delay
+  say("swapped - leaving the host's group in " .. string.format("%g", delay) .. " seconds.")
+  C_Timer.After(delay, function()
+    if Ask.joined ~= j or not autoLeaves() then return end   -- left already, or Auto leave was turned off meanwhile
     Ask.joined = nil
     refreshButtons()
     if not leaveGroup() then say("couldn't leave the group - leave it yourself."); return end
@@ -824,7 +849,7 @@ end
 
 -- Stealth's own Swap button. It belongs to no LayerSwap window, can be dragged anywhere, and keeps its place per
 -- character as the distance of its centre from the screen's bottom left corner.
-local Btn = { WIDTH = 152, HEIGHT = 30, START_Y = -170 }
+local Btn = { WIDTH = 168, HEIGHT = 40, START_Y = -170 }
 
 -- the button's words, its icon (Media\state_<icon>), and true when it's greyed: nothing can be started now
 function Btn.label()
@@ -836,6 +861,35 @@ function Btn.label()
   local held = Ask.capLeft()
   if held > 0 then return "Wait " .. Ask.clock(held), "wait", true end
   return "Swap layer", "swap"
+end
+
+-- the small line under the words, and true when it asks something of the player. No layer letter: since build 71037
+-- the client gives each player its own layer ids, so a letter would mean nothing.
+function Btn.detail()
+  if Btn.placing then return "Click when it's in place" end
+  local req, j, now = Ask.req, Ask.joined, GetTime()
+  if req then
+    if req.phase == "search" then return "Searching for players" end
+    if req.phase ~= "wait" then return "Asking players" end
+    if req.inviter and now - req.inviteAt < 60 then return "Accept the invite", true end
+    return "Asked " .. req.sent .. ", " .. req.heardBy .. " heard"
+  end
+  if j then
+    if j.movedAt then
+      if j.leaveAt and autoLeaves() then return "Leaving in " .. math.max(0, math.ceil(j.leaveAt - now)) .. " s" end
+      return "Swapped"
+    end
+    if j.gaveUpAt then return "You weren't moved", true end
+    return "Waiting for the move"
+  end
+  if Ask.theirs then return "In the host's group" end
+  local on = hostOn()
+  if on == nil then return "LayerSwap isn't loaded", true end
+  if not IsInGroup() and not flag(UnitOnTaxi, "player") then
+    if Ask.capLeft() > 0 then return "Zone's swaps used up" end
+    if not Ask.layer(zoneMap()) then return "Mouse over an NPC", true end
+  end
+  return on and "Host on" or "Host off"
 end
 
 function Btn.wanted()
@@ -897,6 +951,17 @@ function Btn.tooltip()
     local count = used .. " of about " .. Ask.CAP .. " swaps used in this zone in the last hour."
     if back then count = count .. " The next one comes back in " .. Ask.clock(back) .. "." end
     GameTooltip:AddLine(count, 1, 0.82, 0, true)
+    local req = Ask.req
+    if req and req.phase == "wait" then
+      GameTooltip:AddLine(req.sent .. " asked, " .. req.heardBy .. " heard you, " .. req.hosts .. " can invite. Stops in "
+        .. Ask.clock(req.waitUntil - GetTime()) .. ".", 1, 1, 1, true)
+    elseif not req and not IsInGroup() and not flag(UnitOnTaxi, "player") and not Ask.layer(zoneMap()) then
+      GameTooltip:AddLine("Your layer isn't read yet. Target or mouse over a nearby NPC first.", 1, 0.69, 0.25, true)
+    end
+    local on = hostOn()
+    if on ~= nil then
+      GameTooltip:AddLine(on and "LayerSwap Host is on: you may invite others who ask." or "LayerSwap Host is off.", 1, 1, 1, true)
+    end
     GameTooltip:AddLine("Drag to move.", 0.6, 0.6, 0.6)
   end
   GameTooltip:Show()
@@ -923,14 +988,19 @@ function Btn.build()
 
   local icon = b:CreateTexture(nil, "ARTWORK")
   icon:SetSize(18, 18)
-  icon:SetPoint("LEFT", b, "LEFT", 7, 0)
+  icon:SetPoint("LEFT", b, "LEFT", 8, 0)
   Btn.icon = icon
   Btn.text = b:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-  Btn.text:SetPoint("LEFT", icon, "RIGHT", 6, 0)
+  Btn.text:SetPoint("LEFT", icon, "RIGHT", 7, 7)
   Btn.count = b:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")   -- swaps used in this zone, "3/10"
-  Btn.count:SetPoint("RIGHT", b, "RIGHT", -7, 0)
+  Btn.count:SetPoint("RIGHT", b, "RIGHT", -7, 7)
   Btn.text:SetPoint("RIGHT", Btn.count, "LEFT", -4, 0)
   Btn.text:SetJustifyH("LEFT")
+  Btn.line = b:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")   -- what Btn.detail says
+  Btn.line:SetPoint("LEFT", icon, "RIGHT", 7, -8)
+  Btn.line:SetPoint("RIGHT", b, "RIGHT", -7, -8)
+  Btn.line:SetJustifyH("LEFT")
+  Btn.line:SetWordWrap(false)
 
   b:SetScript("OnDragStart", function()
     Btn.dragging = true
@@ -974,6 +1044,9 @@ refreshButtons = function()
   if show then
     local text, icon, greyed = Btn.label()
     Btn.text:SetText(text)
+    local line, needsYou = Btn.detail()
+    Btn.line:SetText(line)
+    if needsYou then Btn.line:SetTextColor(1, 0.69, 0.25) else Btn.line:SetTextColor(0.6, 0.6, 0.6) end
     local used = Ask.capUsed()
     Btn.count:SetText(Btn.placing and "" or used .. "/" .. Ask.CAP)
     if used >= Ask.CAP - 2 then Btn.count:SetTextColor(1, 0.82, 0) else Btn.count:SetTextColor(0.6, 0.6, 0.6) end
