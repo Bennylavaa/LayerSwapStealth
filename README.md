@@ -32,6 +32,7 @@ LayerSwap won't ask for a swap while you're dead, a ghost, in combat or just out
 - It shows how many of the zone's 10 swaps you've used, how many players heard you, and whether LayerSwap's Host is on or off.
 - It follows LayerSwap's Auto leave setting and the leave time you picked there.
 - Drag it anywhere. `/lss options` can move it, reset its place or turn it off.
+- Prefer a minimap button? Tick **Use a minimap button instead** in `/lss options`, or type `/lss minimap`.
 - `/lss swap` does the same as the button.
 - LayerSwap's own buttons still work. While you're dead or in combat, its mini bar logo and swap key ask through Stealth.
 

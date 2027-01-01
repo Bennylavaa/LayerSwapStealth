@@ -740,6 +740,16 @@ local function endUnmoved(j, line)
   if leaveGroup() then say(line .. " Left the group.") else say(line .. " Leave the group yourself.") end
 end
 
+-- The group is gone. When the swap was still waiting for its move, say so: the host left first (LayerSwap 1.14.93 hosts
+-- can leave guests after 10 seconds), or the player did. Stealth's own leaving clears Ask.joined before it leaves.
+function Ask.groupGone()
+  local j = Ask.joined
+  Ask.joined = nil
+  if j and not j.movedAt and not j.gaveUpAt then
+    say("the group ended before the game moved you. Press Swap layer to try another host.")
+  end
+end
+
 -- Once in the host's group, checked every second. The move itself is the game's layer transfer (or a creature
 -- from another layer); then the group is left, as LayerSwap's Auto leave does. Without one:
 --   the host stops showing on another shard although you weren't moved - the game pulled the host to you
@@ -748,7 +758,7 @@ end
 -- Either way the host is skipped and the refusal is counted (Ask.refusal), so Stealth waits out a used-up zone.
 function Ask.watch(j)
   if Ask.joined ~= j or j.movedAt or j.gaveUpAt then return end
-  if not IsInGroup() then Ask.joined = nil; refreshButtons(); return end
+  if not IsInGroup() then Ask.groupGone(); refreshButtons(); return end
   local apart, now = hostApart(), GetTime()
   if apart then j.wasApart, j.hereAt = true, nil end
   if apart == false and j.wasApart then
@@ -894,7 +904,7 @@ end
 
 function Btn.wanted()
   if Btn.placing or Btn.dragging then return true end
-  if getDB().hideButton then return false end
+  if getDB().hideButton or Btn.mapOn() then return false end
   return Ask.req ~= nil or Ask.joined ~= nil or not flag(IsInInstance)
 end
 
@@ -925,10 +935,17 @@ function Btn.dropped()
   refreshButtons()
 end
 
-function Btn.tooltip()
+function Btn.tooltip(owner)
   if not GameTooltip then return end
-  GameTooltip:SetOwner(Btn.frame, "ANCHOR_RIGHT")
+  local onMap = owner ~= Btn.frame
+  GameTooltip:SetOwner(owner, onMap and "ANCHOR_LEFT" or "ANCHOR_RIGHT")
   GameTooltip:SetText("LayerSwap Stealth")
+  if onMap then   -- the minimap button has no words of its own
+    local text = Btn.label()
+    local small, needsYou = Btn.detail()
+    if needsYou then GameTooltip:AddDoubleLine(text, small, 0.47, 0.87, 0.77, 1, 0.69, 0.25)
+    else GameTooltip:AddDoubleLine(text, small, 0.47, 0.87, 0.77, 0.6, 0.6, 0.6) end
+  end
   local line
   if Btn.placing then
     line = "Drag the button where you want it, then click it to finish."
@@ -962,7 +979,7 @@ function Btn.tooltip()
     if on ~= nil then
       GameTooltip:AddLine(on and "LayerSwap Host is on: you may invite others who ask." or "LayerSwap Host is off.", 1, 1, 1, true)
     end
-    GameTooltip:AddLine("Drag to move.", 0.6, 0.6, 0.6)
+    GameTooltip:AddLine(onMap and "Right-click for options. Drag to move." or "Drag to move.", 0.6, 0.6, 0.6)
   end
   GameTooltip:Show()
 end
@@ -1029,13 +1046,87 @@ function Btn.setPlacing(on)
 end
 
 function Btn.resetSpot()
-  getDB().buttonSpot = nil
+  local db = getDB()
+  db.buttonSpot = nil
   if Btn.frame then Btn.place() end
+  if type(db.minimapIcon) == "table" then db.minimapIcon.minimapPos = nil end
+  if Btn.mapMade then Btn.mapLib:Refresh(Btn.MAP_NAME, db.minimapIcon) end
+end
+
+-- The minimap button, used instead of the big one when db.minimap is set. LibDBIcon draws it, places it around the
+-- minimap and saves its place in db.minimapIcon; LayerSwap loads that library before Stealth. Without it the big button stays.
+Btn.MAP_NAME = "LayerSwapStealth"
+
+function Btn.mapReady()
+  if Btn.mapLib then return true end
+  if Btn.mapFailed or type(LibStub) ~= "table" then return false end
+  local broker, icons = LibStub("LibDataBroker-1.1", true), LibStub("LibDBIcon-1.0", true)
+  if not (broker and icons) then return false end
+  Btn.mapBroker, Btn.mapLib = broker, icons
+  return true
+end
+
+function Btn.mapOn() return FOREVER and getDB().minimap == true and Btn.mapReady() end
+
+function Btn.mapBuild()
+  local db = getDB()
+  if type(db.minimapIcon) ~= "table" then db.minimapIcon = {} end
+  local ok = pcall(function()
+    Btn.mapData = Btn.mapBroker:NewDataObject(Btn.MAP_NAME, {
+      type = "data source",
+      text = "Swap layer",
+      icon = "Interface\\AddOns\\LayerSwapStealth\\Media\\state_swap",
+      OnClick = function(_, mouse)
+        if mouse == "RightButton" then Btn.openOptions() else Btn.press() end
+      end,
+      OnEnter = function(owner) Btn.tooltip(owner) end,
+      OnLeave = function() if GameTooltip then GameTooltip:Hide() end end,
+    })
+    Btn.mapLib:Register(Btn.MAP_NAME, Btn.mapData, db.minimapIcon)
+  end)
+  Btn.mapMade = ok
+  if not ok then Btn.mapLib, Btn.mapFailed = nil, true end   -- the big button takes over
+end
+
+function Btn.mapRefresh()
+  local on = Btn.mapOn()
+  if on and not Btn.mapMade then
+    Btn.mapBuild()
+    on = Btn.mapMade
+  end
+  if not Btn.mapMade then return end
+  if Btn.mapShown ~= on then
+    Btn.mapShown = on
+    getDB().minimapIcon.hide = (not on) or nil
+    Btn.mapLib:Refresh(Btn.MAP_NAME, getDB().minimapIcon)
+  end
+  if not on then return end
+  local text, icon, greyed = Btn.label()
+  local _, needsYou = Btn.detail()
+  local r, g, b = 0.47, 0.87, 0.77
+  if needsYou then r, g, b = 1, 0.69, 0.25 elseif greyed then r, g, b = 0.6, 0.6, 0.6 end
+  local data = Btn.mapData
+  data.text, data.icon = text, "Interface\\AddOns\\LayerSwapStealth\\Media\\state_" .. icon
+  data.iconR, data.iconG, data.iconB = r, g, b
+  local made = Btn.mapLib:GetMinimapButton(Btn.MAP_NAME)
+  if made and GameTooltip and GameTooltip:IsOwned(made) then Btn.tooltip(made) end
+end
+
+-- the minimap button in place of the big one, or the big one back
+function Btn.useMap(on)
+  local db = getDB()
+  if on and not FOREVER then say("the Swap button is for WoW Forever only."); return end
+  if on and not Btn.mapReady() then say("can't add a minimap button - LayerSwap's minimap library isn't loaded."); return end
+  if on and Btn.placing then Btn.setPlacing(false) end
+  db.minimap = on or nil
+  db.hideButton = nil
+  refreshButtons()
 end
 
 refreshButtons = function()
   if not FOREVER then return end
   Ask.hookKey()
+  Btn.mapRefresh()
   local show = Btn.wanted()
   if not Btn.frame then
     if not show then return end
@@ -1063,7 +1154,7 @@ refreshButtons = function()
     end
   end
   Btn.frame:SetShown(show)
-  if show and not Btn.dragging and GameTooltip and GameTooltip:IsOwned(Btn.frame) then Btn.tooltip() end
+  if show and not Btn.dragging and GameTooltip and GameTooltip:IsOwned(Btn.frame) then Btn.tooltip(Btn.frame) end
 end
 
 local askFrame = CreateFrame("Frame")
@@ -1104,7 +1195,8 @@ askFrame:SetScript("OnEvent", function(_, ev, a1, a2, a3, a4, _, a6)
     if ev == "GROUP_JOINED" and Ask.req and IsInGroup() then Ask.join() end
     if ev == "GROUP_JOINED" and not Ask.req and not Ask.joined and GetTime() - (Ask.theirsAt or -1000) < 90 then Ask.theirs = true end
   elseif ev == "GROUP_LEFT" then
-    Ask.joined, Ask.theirs, Ask.theirsAt = nil, nil, nil
+    Ask.groupGone()
+    Ask.theirs, Ask.theirsAt = nil, nil
   elseif ev == "SHARD_TRANSFER" then
     if Ask.req and Ask.req.inviter and IsInGroup() then Ask.join() end   -- moved before the join was noticed
     Ask.shifted()
@@ -1215,7 +1307,7 @@ local function buildOptions()
     caption:SetPoint("LEFT", box, "RIGHT", 2, 0)
     caption:SetText(label)
     cursor = cursor - 22
-    below(addText("GameFontDisableSmall", 48, note), 10)
+    below(addText("GameFontDisableSmall", 48, note), 6)
     box:SetScript("OnClick", function(self)
       setOn(not not self:GetChecked())
       panel.refresh()
@@ -1270,10 +1362,17 @@ local function buildOptions()
     function(on) if on then getDB().allowCombat = nil else getDB().allowCombat = false end end)
   toggle("ShowButton", "Show the Swap button",
     "One button for every swap, whether you're alive, dead or in combat. Drag it anywhere.",
-    function() return not getDB().hideButton end,
-    function(on) getDB().hideButton = (not on) or nil end)
+    function() return not getDB().hideButton and not getDB().minimap end,
+    function(on)
+      getDB().hideButton = (not on) or nil
+      if on then getDB().minimap = nil end
+    end)
+  toggle("Minimap", "Use a minimap button instead",
+    "A small button by the minimap does the same as the big one. Right-click it for these options.",
+    function() return getDB().minimap == true end, Btn.useMap)
   button("LayerSwapStealth_MoveButton", 130, 46, "Move the button", function()
     if not FOREVER then say("the Swap button is for WoW Forever only."); return end
+    if Btn.mapOn() then say("drag the minimap button around the minimap to move it."); return end
     Btn.setPlacing(not Btn.placing)
   end)
   button("LayerSwapStealth_ResetButton", 130, 182, "Reset its place", Btn.resetSpot)
@@ -1319,6 +1418,8 @@ local function openOptions()
     InterfaceOptionsFrame_OpenToCategory(options)
   end
 end
+
+Btn.openOptions = openOptions
 
 -- ---------------------------------------------------------------------------------------
 -- events
@@ -1386,10 +1487,12 @@ SlashCmdList["LAYERSWAPSTEALTH"] = function(msg)
     status()
   elseif msg == "swap" then
     Ask.press()
+  elseif msg == "minimap" then
+    Btn.useMap(not db.minimap)
   elseif msg == "options" or msg == "config" or msg == "settings" then
     openOptions()
   else
-    say("/lss - status   /lss options - settings   /lss swap - swap layers   /lss pause - stop keeping Host off on this character   /lss resume - start again")
+    say("/lss - status   /lss options - settings   /lss swap - swap layers   /lss minimap - minimap button or big button   /lss pause - stop keeping Host off on this character   /lss resume - start again")
   end
   syncOptions()
 end

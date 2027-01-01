@@ -1,5 +1,12 @@
 # LayerSwap Stealth
 
+## v1.2.4 (2026-12-30)
+
+Checked with LayerSwap 1.14.93.
+
+- **Minimap button.** Prefer something smaller? Tick **Use a minimap button instead** in `/lss options`, or type `/lss minimap`. It replaces the big Swap button and does the same things: click to swap, stop or leave the group, hover for the details, right-click for options. Its icon changes with the swap and turns amber when you need to do something.
+- **Tells you when the group ends too soon.** If the host leaves before the game moves you, Stealth now says so in chat instead of just going back to **Swap layer**. Hosts can do this with LayerSwap's new "Leave guests who stay" option, which leaves after 10 seconds.
+
 ## v1.2.3 (2026-12-28)
 
 Updated for LayerSwap 1.14.92.
