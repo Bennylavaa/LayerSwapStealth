@@ -1032,10 +1032,45 @@ function Btn.build()
     if Btn.placing then Btn.setPlacing(false); return end
     Btn.press()
   end)
-  b:SetScript("OnEnter", Btn.tooltip)
-  b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  b:SetScript("OnEnter", function()
+    Btn.wake()
+    Btn.tooltip(b)
+  end)
+  b:SetScript("OnLeave", function()
+    Btn.wake()   -- the idle time starts when the mouse leaves
+    if GameTooltip then GameTooltip:Hide() end
+  end)
   b:Hide()
   Btn.place()
+end
+
+-- Left alone for IDLE seconds, the big button fades to IDLE_ALPHA. The mouse over it, a drag or a swap brings it back.
+Btn.IDLE, Btn.IDLE_ALPHA, Btn.FADE_TIME = 30, 0.15, 1
+
+function Btn.wake()
+  Btn.usedAt = GetTime()
+  if not Btn.frame then return end
+  Btn.frame:SetScript("OnUpdate", nil)
+  Btn.frame:SetAlpha(1)
+  Btn.faded = nil
+end
+
+local function fadeStep(frame, elapsed)
+  local alpha = frame:GetAlpha() - (1 - Btn.IDLE_ALPHA) * elapsed / Btn.FADE_TIME
+  if alpha <= Btn.IDLE_ALPHA then
+    alpha = Btn.IDLE_ALPHA
+    frame:SetScript("OnUpdate", nil)
+  end
+  frame:SetAlpha(alpha)
+end
+
+-- once a second and on every change, while the button is shown
+function Btn.idleCheck()
+  local busy = getDB().noFade or Btn.placing or Btn.dragging or Ask.req or Ask.joined or Ask.theirs or Btn.frame:IsMouseOver()
+  if busy or not Btn.usedAt then Btn.wake(); return end
+  if Btn.faded or GetTime() - Btn.usedAt < Btn.IDLE then return end
+  Btn.faded = true
+  Btn.frame:SetScript("OnUpdate", fadeStep)
 end
 
 -- shown over everything, the options window too, until it's clicked
@@ -1048,7 +1083,7 @@ end
 function Btn.resetSpot()
   local db = getDB()
   db.buttonSpot = nil
-  if Btn.frame then Btn.place() end
+  if Btn.frame then Btn.place(); Btn.wake() end
   if type(db.minimapIcon) == "table" then db.minimapIcon.minimapPos = nil end
   if Btn.mapMade then Btn.mapLib:Refresh(Btn.MAP_NAME, db.minimapIcon) end
 end
@@ -1153,7 +1188,9 @@ refreshButtons = function()
       Btn.icon:SetVertexColor(0.47, 0.87, 0.77)
     end
   end
+  if show and not Btn.frame:IsShown() then Btn.wake() end
   Btn.frame:SetShown(show)
+  if show then Btn.idleCheck() end
   if show and not Btn.dragging and GameTooltip and GameTooltip:IsOwned(Btn.frame) then Btn.tooltip(Btn.frame) end
 end
 
@@ -1367,6 +1404,10 @@ local function buildOptions()
       getDB().hideButton = (not on) or nil
       if on then getDB().minimap = nil end
     end)
+  toggle("FadeButton", "Fade the button when it's idle",
+    "After 30 seconds it fades to 15%. Hover over it or start a swap to bring it back.",
+    function() return not getDB().noFade end,
+    function(on) getDB().noFade = (not on) or nil end)
   toggle("Minimap", "Use a minimap button instead",
     "A small button by the minimap does the same as the big one. Right-click it for these options.",
     function() return getDB().minimap == true end, Btn.useMap)

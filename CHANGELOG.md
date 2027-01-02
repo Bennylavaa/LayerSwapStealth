@@ -1,5 +1,9 @@
 # LayerSwap Stealth
 
+## v1.2.5 (2027-01-01)
+
+- **The Swap button fades when idle.** After 30 seconds without use it fades to 15%. Hover over it or start a swap and it's back to full. It never fades during a swap. Untick **Fade the button when it's idle** in `/lss options` to keep it solid. The minimap button doesn't fade.
+
 ## v1.2.4 (2026-12-30)
 
 Checked with LayerSwap 1.14.93.
